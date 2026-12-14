@@ -1,0 +1,290 @@
+@file:OptIn(ExperimentalComposeUiApi::class, androidx.tv.material3.ExperimentalTvMaterial3Api::class)
+
+package com.hftv.tv.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.FilterChip
+import androidx.tv.material3.FilterChipDefaults
+import androidx.tv.material3.Text
+import coil3.compose.AsyncImage
+import com.hftv.tv.HftvApp
+import com.hftv.tv.data.BaseItem
+import com.hftv.tv.data.Library
+import com.hftv.tv.data.TICKS_PER_MS
+import com.hftv.tv.data.positionTicks
+import com.hftv.tv.data.ticksClock
+import kotlinx.coroutines.CancellationException
+
+class DetailsState {
+    var item by mutableStateOf<BaseItem?>(null)
+    var seasons by mutableStateOf<List<BaseItem>>(emptyList())
+    var seasonId by mutableStateOf<String?>(null)
+    val episodes = mutableStateMapOf<String, List<BaseItem>>()
+    var nextUp by mutableStateOf<BaseItem?>(null)
+    var error by mutableStateOf<String?>(null)
+
+    /** True when the user watches the other language copy of this title: its progress here is not theirs. */
+    var borrowed by mutableStateOf(false)
+}
+
+@Composable
+fun DetailsScreen(itemId: String) {
+    val nav = LocalNav.current
+    val entry = LocalEntry.current
+    val app = HftvApp.instance
+    val emby = app.emby
+    val context = LocalContext.current
+    val st = rememberInEntry("details") { DetailsState() }
+    val episodesRow = rememberInEntry("episodesRow") { LazyListState() }
+
+    // Reloads every time the screen shows, so progress is fresh after watching.
+    LaunchedEffect(Unit) {
+        try {
+            var item = emby.item(itemId)
+            if (item.Type == "Episode" && item.SeriesId != null) {
+                if (st.seasonId == null) st.seasonId = item.SeasonId
+                item = emby.item(item.SeriesId)
+            }
+            val key = if (item.Type == "Series") app.versions.keyForSeries(item.Id) else Library.providerKey(item)
+            st.borrowed = app.versions.isOtherCopy(key, item.Id)
+            st.item = item
+            if (item.Type == "Series") {
+                st.seasons = emby.seasons(item.Id)
+                st.nextUp = if (st.borrowed) null else emby.nextUp(1, item.Id).firstOrNull()
+                if (st.seasonId == null) {
+                    st.seasonId = st.nextUp?.SeasonId
+                        ?: st.seasons.firstOrNull { (it.IndexNumber ?: 1) > 0 }?.Id ?: st.seasons.firstOrNull()?.Id
+                }
+                st.seasonId?.let { sid -> st.episodes[sid] = emby.episodes(item.Id, sid) }
+            }
+            st.error = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            st.error = "تعذّر التحميل: ${e.message}"
+        }
+        if (entry.pendingFocus == null && entry.lastFocused == null) entry.pendingFocus = "play"
+    }
+
+    val item = st.item
+    var ambient by remember { mutableStateOf(Ambient.Default) }
+    LaunchedEffect(item?.Id) {
+        val u = item?.let { Library.backdropUrl(it, 320) } ?: return@LaunchedEffect
+        ambient = runCatching { Ambient.of(context, u) }.getOrDefault(Ambient.Default)
+    }
+    val base = animateColorAsState(ambient.base, tween(900), label = "base")
+
+    CompositionLocalProvider(LocalGlow provides ambient.glow) {
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(base.value) }) {
+            if (item != null) {
+                Library.backdropUrl(item)?.let { url ->
+                    AsyncImage(
+                        url, null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.align(AbsoluteAlignment.TopLeft).fillMaxWidth().height(460.dp)
+                            .drawWithContent {
+                                drawContent()
+                                val c = base.value
+                                drawRect(Brush.horizontalGradient(0.3f to Color.Transparent, 0.7f to c.copy(alpha = 0.75f), 1f to c.copy(alpha = 0.9f)))
+                                drawRect(Brush.verticalGradient(0.5f to Color.Transparent, 1f to c))
+                            },
+                    )
+                }
+            }
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(start = ScreenPadH, end = ScreenPadH, top = 70.dp, bottom = ScreenPadV)
+            ) {
+                st.error?.let { Text(it, color = Color(0xFFFFB4AB)) }
+                if (item == null) {
+                    Text("جاري التحميل…", color = Soft)
+                    return@Column
+                }
+                Column(Modifier.width(410.dp)) {
+                    val logo = Library.logoUrl(item)
+                    if (logo != null) {
+                        AsyncImage(
+                            logo, null, contentScale = ContentScale.Fit, alignment = Alignment.BottomStart,
+                            modifier = Modifier.width(320.dp).height(92.dp),
+                        )
+                    } else {
+                        Text(item.Name, fontSize = 32.sp, fontWeight = FontWeight.Medium, lineHeight = 38.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val meta = buildList {
+                        item.ProductionYear?.let { add("$it") }
+                        item.CommunityRating?.let { add("★ %.1f".format(it)) }
+                        item.OfficialRating?.let { add(it) }
+                        item.RunTimeTicks?.takeIf { item.Type == "Movie" }?.let { add("${it / TICKS_PER_MS / 60000} د") }
+                        if (item.Genres.isNotEmpty()) add(item.Genres.take(3).joinToString("، "))
+                    }
+                    Text(meta.joinToString("   ·   "), fontSize = 11.5.sp, color = Soft)
+                    HftvApp.instance.shelves.reasons[item.Id]?.let { why ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            why, fontSize = 12.sp, color = Ink,
+                            modifier = Modifier.background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    item.Overview?.let {
+                        Text(
+                            it, fontSize = 12.5.sp, fontWeight = FontWeight.Light, lineHeight = 21.sp, color = Ink.copy(alpha = 0.8f),
+                            maxLines = 4, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Right, modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                if (item.Type == "Series") SeriesActions(item, st, nav, episodesRow)
+                else MovieActions(item, st.borrowed, nav)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MovieActions(item: BaseItem, borrowed: Boolean, nav: Navigator) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val pos = if (borrowed) 0L else item.positionTicks
+        if (pos > 0) {
+            Pill("أكمل من ${ticksClock(pos)}", "play", primary = true, play = true) { nav.push(Screen.Player(item.Id)) }
+            Pill("من البداية", "restart") { nav.push(Screen.Player(item.Id, 0)) }
+        } else {
+            Pill("تشغيل", "play", primary = true, play = true) { nav.push(Screen.Player(item.Id, 0)) }
+        }
+        MyListPill(item.Id)
+    }
+}
+
+/** "+ قائمتي" / "✓ بقائمتي": adds or removes the title from the list shared with the iPhone. */
+@Composable
+private fun MyListPill(id: String) {
+    val lists = HftvApp.instance.lists
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { lists.load() }
+    val inList = id in lists.mine
+    Pill(if (inList) "✓ بقائمتي" else "+ قائمتي", "mylist") { scope.launch { lists.toggleMine(id) } }
+}
+
+/** For a series the user is up to date with: remember where they are, and flag what comes next. */
+@Composable
+private fun WaitingPill(seriesId: String) {
+    val lists = HftvApp.instance.lists
+    val scope = rememberCoroutineScope()
+    val waiting = seriesId in lists.waiting
+    Pill(if (waiting) "✓ ناطر الجديد" else "شفته كله، ناطر الجديد", "waiting") {
+        scope.launch { if (waiting) lists.setWaiting(null, seriesId) else lists.markCaughtUp(seriesId) }
+    }
+}
+
+@Composable
+private fun SeriesActions(series: BaseItem, st: DetailsState, nav: Navigator, episodesRow: LazyListState) {
+    val firstEpisode = st.seasonId?.let { st.episodes[it]?.firstOrNull() }
+    val next = st.nextUp ?: firstEpisode
+    val resuming = next != null && !st.borrowed && next.positionTicks > 0
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val label = when {
+            next == null -> "تشغيل"
+            resuming -> "أكمل ${episodeTag(next)} من ${ticksClock(next.positionTicks)}"
+            else -> "شغّل ${episodeTag(next)}"
+        }
+        Pill(label, "play", primary = true, play = true) {
+            next?.let { nav.push(Screen.Player(it.Id, if (resuming) null else 0)) }
+        }
+        MyListPill(series.Id)
+        WaitingPill(series.Id)
+    }
+    Spacer(Modifier.height(18.dp))
+    if (st.seasons.size > 1) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            modifier = Modifier.focusRestorer(),
+        ) {
+            items(st.seasons, key = { it.Id }) { season ->
+                FilterChip(
+                    selected = season.Id == st.seasonId,
+                    onClick = { st.seasonId = season.Id },
+                    shape = FilterChipDefaults.shape(RoundedCornerShape(50)),
+                    colors = FilterChipDefaults.colors(
+                        containerColor = Color.White.copy(alpha = 0.08f), contentColor = Soft,
+                        selectedContainerColor = Color.White.copy(alpha = 0.2f), selectedContentColor = Ink,
+                        focusedContainerColor = Ink, focusedContentColor = OnInk,
+                        focusedSelectedContainerColor = Ink, focusedSelectedContentColor = OnInk,
+                    ),
+                    modifier = Modifier.focusKey("season:${season.Id}"),
+                ) { Text(season.Name, fontSize = 12.sp) }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+    val sid = st.seasonId
+    LaunchedEffect(sid) {
+        if (sid != null && st.episodes[sid] == null) {
+            runCatching { HftvApp.instance.emby.episodes(series.Id, sid) }.onSuccess { st.episodes[sid] = it }
+        }
+    }
+    val episodes = sid?.let { st.episodes[it] }.orEmpty()
+    LazyRow(
+        state = episodesRow,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(vertical = 9.dp),
+        modifier = Modifier.fillMaxWidth().focusRestorer(),
+    ) {
+        items(episodes, key = { it.Id }) { ep ->
+            // Click: resume (or start). Long press: from the beginning. The other copy's position never counts.
+            ThumbCard(
+                ep, "ep:${ep.Id}",
+                onClick = { nav.push(Screen.Player(ep.Id, if (st.borrowed) 0 else null)) },
+                onLongClick = { nav.push(Screen.Player(ep.Id, 0)) },
+                title = "${ep.IndexNumber ?: ""}. ${ep.Name}",
+                subtitle = ep.RunTimeTicks?.let { "${it / TICKS_PER_MS / 60000} د" },
+            )
+        }
+    }
+}

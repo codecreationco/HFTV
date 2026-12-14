@@ -1,0 +1,549 @@
+package com.hftv.tv.data
+
+import android.content.Context
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
+import java.time.LocalDate
+
+/** The three browse pages. Home is personal; Movies and Series are the same for everyone. */
+enum class Page { Home, Movies, Series }
+
+/** Where a row's "عرض الكل" card goes: the full grid of that genre. */
+data class MoreLink(val title: String, val collectionType: String, val genres: String)
+
+/** One row of a browse page: its title, and how to fill it (ranked, best first). */
+class ShelfSpec(
+    val key: String,
+    /** Can change once the row loads (e.g. "لأن عجبك Dark"). */
+    var title: String,
+    val more: MoreLink? = null,
+    /** Kept in its own order (newest, a list to follow); every other row is mixed on each visit. */
+    val ordered: Boolean = false,
+    val load: suspend () -> List<BaseItem>,
+)
+
+/** A different row on each visit: drawn from the best of the ranked list, the higher ones more likely. */
+fun mixRow(ranked: List<BaseItem>, show: Int = 60, pool: Int = 120): List<BaseItem> {
+    val r = java.util.Random()
+    return ranked.take(pool).withIndex()
+        .sortedByDescending { (i, _) -> Math.pow(r.nextDouble(), 1.0 + i / 15.0) }
+        .take(show).map { it.value }
+}
+
+/**
+ * The user's taste, from the taste page. It lives in .local/tv-assets/taste.json, outside the source
+ * tree, and is packed into the app as an asset; without it Home simply has no personal rows.
+ */
+@Serializable
+data class Taste(
+    val love: List<String> = emptyList(),
+    val like: List<String> = emptyList(),
+    val faded: List<String> = emptyList(),
+    val drop: List<String> = emptyList(),
+    val want: List<String> = emptyList(),
+    val rows: List<TasteRow> = emptyList(),
+    /** Loved titles that take turns in the "لأن عجبك …" row, one per day. */
+    val because: List<String> = emptyList(),
+)
+
+@Serializable
+data class TasteRow(
+    val key: String,
+    val title: String,
+    /** Titles the user loves: their "more like this" lists fill the row. */
+    val seeds: List<String> = emptyList(),
+    /** Hand-picked titles that belong in the row. */
+    val picks: List<String> = emptyList(),
+    /** A title from the "more like this" lists must have one of these genres (empty: any). */
+    val genres: List<String> = emptyList(),
+    /** Korean and anime titles are welcome here. */
+    val asian: Boolean = false,
+)
+
+/** What makes a title good enough for a general row, and how rows are ranked. */
+object Quality {
+
+    /** Older titles must be rated higher to show: nothing like a 1985 title rated 4/10. */
+    fun passes(i: BaseItem): Boolean {
+        val y = i.ProductionYear ?: return false
+        val r = i.CommunityRating ?: return false
+        return when {
+            y >= 2015 -> r >= 6.5
+            y >= 2000 -> r >= 7.0
+            y >= 1990 -> r >= 7.5
+            else -> false
+        }
+    }
+
+    /** Before 1990: only the very best, and only in the classics row. */
+    fun classic(i: BaseItem): Boolean = (i.ProductionYear ?: 9999) < 1990 && (i.CommunityRating ?: 0.0) >= 8.0
+
+    /**
+     * Rank within a row: the rating, trusted less when it can't be trusted (a 10/10 nobody has seen,
+     * a title out for a few weeks, an obscure title with no artwork), plus a nudge for recent years.
+     */
+    fun score(i: BaseItem): Double {
+        val r = i.CommunityRating ?: return 0.0
+        val c = i.CriticRating
+        var q = when {
+            c != null -> 0.75 * r + 0.25 * c / 10
+            i.Type == "Series" -> r
+            else -> minOf(r, 7.4) - 0.3
+        }
+        if (r >= 9.3) q = minOf(q, 6.9)
+        premiere(i)?.let { if (it.isAfter(LocalDate.now().minusDays(270))) q = minOf(q, 7.6) }
+        if ("Thumb" !in i.ImageTags) q -= 0.5
+        if ("Logo" !in i.ImageTags) q -= 0.5
+        if (i.Type == "Series") q += when (i.ChildCount ?: 1) { 1 -> 0.0; 2 -> 0.15; else -> 0.25 }
+        val y = i.ProductionYear ?: 2000
+        return q + ((y - 2012) * 0.06).coerceIn(-0.6, 0.8)
+    }
+
+    fun premiere(i: BaseItem): LocalDate? =
+        i.PremiereDate?.take(10)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+    private val latin = Regex("^[\\u0000-\\u024F\\u1E00-\\u1EFF\\u2000-\\u206F]*$")
+
+    /** Original title in Latin letters: keeps Indian, Arabic and other non-Western titles out of general rows. */
+    fun isLatin(i: BaseItem): Boolean = latin.matches(i.OriginalTitle.orEmpty())
+
+    private val kidsRating = Regex("^(TV-Y7?|TV-G|G|[0-9]|1[0-2]|U|PG)$", RegexOption.IGNORE_CASE)
+    private val kidsGenres = setOf("Family", "Children", "Kids")
+
+    fun isKids(i: BaseItem): Boolean = kidsRating.matches(i.OfficialRating.orEmpty()) || i.Genres.any { it in kidsGenres }
+
+    /** Folders whose titles may appear in personal rows: no Arabic, Turkish, Hindi or kids libraries. */
+    private val allowed = Regex("/(Movies_Hollywood|Movies_4K|Movies_Asian|TVShows_[A-Za-z0-9]+|Anime_TV|Anime_Movies|AAKT/Asian)/")
+    private val asianPath = Regex("/(Anime_TV|Anime_Movies|AAKT/Asian|Movies_Asian)/")
+
+    fun allowedPath(i: BaseItem): Boolean = allowed.containsMatchIn(i.Path.orEmpty())
+    fun asianPath(i: BaseItem): Boolean = asianPath.containsMatchIn(i.Path.orEmpty())
+
+    private val europe = setOf(
+        "France", "Germany", "Spain", "Italy", "Denmark", "Sweden", "Norway", "Finland", "Iceland", "Belgium",
+        "Netherlands", "Poland", "Austria", "Switzerland", "Portugal", "Czech Republic", "Czechia", "Greece",
+        "Hungary", "Romania", "Luxembourg",
+    )
+
+    /** Made mainly in continental Europe (not the UK or Ireland, whose films are in English). */
+    fun european(i: BaseItem): Boolean = i.ProductionLocations.firstOrNull() in europe
+}
+
+/** Builds the rows of each page from Emby queries. */
+class Shelves(private val context: Context, private val emby: EmbyClient, private val lists: Lists) {
+
+    private class Libs(private val views: List<BaseItem>) {
+        private fun id(name: String) = views.firstOrNull { it.Name.equals(name, ignoreCase = true) }?.Id
+        val movies = listOfNotNull(id("Movies"), id("Movies - 4K"))
+        val series = listOfNotNull(id("TV"), id("TV - 4K"))
+        val animeSeries = listOfNotNull(id("TV - Anime"))
+        val asianSeries = listOfNotNull(id("TV - Asian"))
+    }
+
+    private var libsCache: Libs? = null
+    private suspend fun libs(): Libs = libsCache ?: Libs(emby.views()).also { libsCache = it }
+
+    /** Personal data comes from the user's Emby record (shared with the iPhone); the packed file is a fallback. */
+    private fun personal(name: String, asset: String): String? =
+        lists.shared(name) ?: runCatching { context.assets.open(asset).bufferedReader().use { it.readText() } }.getOrNull()
+
+    val taste: Taste? by lazy {
+        personal("taste", "taste.json")?.let { runCatching { emby.json.decodeFromString(Taste.serializer(), it) }.getOrNull() }
+    }
+
+    /** A watch list to follow in order (the Marvel list before Doomsday), from the marvel.json asset. */
+    val marvel: WatchList? by lazy {
+        personal("marvel", "marvel.json")?.let { runCatching { emby.json.decodeFromString(WatchList.serializer(), it) }.getOrNull() }
+    }
+
+    /** Series id → its first new episode, for "ناطر الجديد": one press plays what is new. */
+    val jumpTo = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** "قائمتي": titles the user added, newest first, without what they finished. */
+    private suspend fun myList(): List<BaseItem> {
+        val ids = lists.mine.values.sortedByDescending { it.at }.map { it.id }
+        val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList()).associateBy { it.Id }
+        return ids.mapNotNull { items[it] }.filter { it.UserData?.Played != true }
+    }
+
+    /** "ناطر الجديد": only the series that got something new since the user caught up. */
+    private suspend fun waitingNews(): List<BaseItem> = coroutineScope {
+        val news = lists.waiting.values.map { w -> async { w.id to limited { lists.news(w) } } }.awaitAll()
+            .filter { it.second != null }
+        if (news.isEmpty()) return@coroutineScope emptyList()
+        val items = runCatching { limited { emby.shelfByIds(news.map { it.first }) } }.getOrDefault(emptyList()).associateBy { it.Id }
+        news.mapNotNull { (id, n) ->
+            items[id]?.also { reasons[id] = n!!.first; jumpTo[id] = n.second.Id }
+        }
+    }
+
+    /**
+     * The list in its own order, without what is finished: marked done on the list page, or played here.
+     * A series listed once per season counts season by season, and shows once, at its first unfinished season.
+     */
+    private suspend fun watchList(w: WatchList): List<BaseItem> = coroutineScope {
+        val ids = w.items.map { it.id }.distinct()
+        val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList()).associateBy { it.Id }
+        val seasonal = w.items.filter { it.season != null }.map { it.id }.distinct()
+        val seasons = seasonal.associateWith { id -> async { runCatching { limited { emby.seasons(id) } }.getOrDefault(emptyList()) } }
+            .mapValues { it.value.await() }
+        val labels = arrayOf("", "لازم", "إذا عندك وقت", "مو لازم بس مؤثر", "مو لازم بس حلو", "مو لازم")
+        val out = LinkedHashMap<String, BaseItem>()
+        for (e in w.items) {
+            val i = items[e.id] ?: continue
+            if (e.id in out) continue
+            val finished = e.done || when (val n = e.season) {
+                null -> i.UserData?.Played == true
+                else -> seasons[e.id]?.firstOrNull { it.IndexNumber == n }?.UserData?.Played == true
+            }
+            if (finished) continue
+            out[e.id] = i
+            reasons[i.Id] = listOfNotNull(
+                labels.getOrNull(e.prio)?.takeIf { it.isNotEmpty() },
+                e.season?.let { "الموسم $it" },
+                e.note.takeIf { it.isNotBlank() },
+            ).joinToString("  ·  ")
+        }
+        out.values.toList()
+    }
+
+    private fun watchListTitle(w: WatchList): String {
+        val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), runCatching { LocalDate.parse(w.release) }.getOrNull() ?: LocalDate.now())
+        return when {
+            days > 1 -> "قبل Doomsday · باقي $days أيام"
+            days == 1L -> "قبل Doomsday · باقي يوم"
+            days == 0L -> "Doomsday بالسينما اليوم"
+            else -> "قائمة مارفل"
+        }
+    }
+
+    private val trending by lazy { Trending(personal("tmdb", "tmdb.txt")?.trim(), emby) }
+
+    /** "ترند هالأسبوع": TMDB's week, what this server has, in TMDB's order. */
+    private fun trendingSpec(key: String, title: String, kind: String): ShelfSpec? =
+        if (!trending.available) null else ShelfSpec(key, title, ordered = true) {
+            trending.week(kind).also { list ->
+                list.forEachIndexed { i, item -> reasons.putIfAbsent(item.Id, "رقم ${i + 1} بالترند هالأسبوع") }
+            }
+        }
+
+    /** Item id → why it is suggested ("يشبه Dark و Lost"), for personal rows. */
+    val reasons = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** At most a few requests at once: the server is shared and the box is small. */
+    private val gate = Semaphore(6)
+
+    private suspend fun <T> limited(block: suspend () -> T): T = gate.withPermit { block() }
+
+    fun specs(page: Page): List<ShelfSpec> = when (page) {
+        Page.Movies -> movieSpecs()
+        Page.Series -> seriesSpecs()
+        Page.Home -> homeSpecs()
+    }
+
+    // ---------------------------------------------------------------- shared helpers
+
+    /** One copy per title (1080p before 4K), and no title twice under different ids. */
+    private fun unique(items: List<BaseItem>): List<BaseItem> {
+        val seen = HashSet<String>()
+        return Library.dedupe(items).filter { seen.add("${it.Name.lowercase()}|${it.ProductionYear}") }
+    }
+
+    /** Runs the same query on each library, merges the answers and keeps the ones [keep] accepts. */
+    private suspend fun query(
+        libIds: List<String>, type: String, q: Map<String, Any?>,
+        keep: (BaseItem) -> Boolean = { Quality.passes(it) && Quality.isLatin(it) && !Quality.isKids(it) },
+    ): List<BaseItem> = coroutineScope {
+        val lists = libIds.map { lib ->
+            async {
+                runCatching {
+                    limited { emby.shelfItems(mapOf("ParentId" to lib, "IncludeItemTypes" to type) + q) }
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll()
+        unique(lists.flatten()).filter(keep)
+    }
+
+    /** Best titles of the given genres ("Horror|Thriller"), ranked by [Quality.score]. */
+    private suspend fun genre(libIds: List<String>, type: String, genres: String?, minRating: Double = 6.5) =
+        query(libIds, type, mapOf(
+            "Genres" to genres, "MinCommunityRating" to minRating, "MinPremiereDate" to "1990-01-01",
+            "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 300,
+        )).sortedByDescending(Quality::score)
+
+    private fun genreSpec(key: String, title: String, ct: String, genres: String, load: suspend () -> List<BaseItem>) =
+        ShelfSpec(key, title, MoreLink(title, ct, genres), load = load)
+
+
+    // ---------------------------------------------------------------- movies
+
+    private fun movieSpecs(): List<ShelfSpec> {
+        val g: (String, String, String) -> ShelfSpec = { key, title, genres ->
+            genreSpec(key, title, "movies", genres) { genre(libs().movies, "Movie", genres) }
+        }
+        val year = LocalDate.now().year
+        val top = listOf(
+            ShelfSpec("m:new", "أُضيف حديثاً", ordered = true) {
+                // Newest first, as added to the server; only those that pass the quality gate.
+                query(libs().movies, "Movie", mapOf(
+                    "SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to 200, "MinCommunityRating" to 6.5,
+                ))
+            },
+            bestOfYear("Movie", year),
+        )
+        val rest = listOf(
+            g("m:action", "أكشن", "Action"),
+            g("m:thriller", "إثارة", "Thriller"),
+            g("m:horror", "رعب", "Horror"),
+            g("m:crime", "جريمة", "Crime"),
+            g("m:mystery", "غموض", "Mystery"),
+            g("m:scifi", "خيال علمي", "Science Fiction"),
+            g("m:drama", "دراما", "Drama"),
+            g("m:comedy", "كوميديا", "Comedy"),
+            g("m:war", "حرب وتاريخ", "War|History"),
+            g("m:adventure", "مغامرة وفانتازيا", "Adventure|Fantasy"),
+            ShelfSpec("m:europe", "أوروبي مميز") {
+                query(libs().movies, "Movie", mapOf(
+                    "MinCommunityRating" to 7.0, "MinPremiereDate" to "1990-01-01",
+                    "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 1500,
+                ), keep = { Quality.passes(it) && Quality.european(it) && !Quality.isKids(it) })
+                    .sortedByDescending(Quality::score)
+            },
+            ShelfSpec("m:classics", "كلاسيكيات") {
+                query(libs().movies, "Movie", mapOf(
+                    "MinCommunityRating" to 8.0, "MaxPremiereDate" to "1989-12-31",
+                    "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 200,
+                ), keep = { Quality.classic(it) && Quality.isLatin(it) && !Quality.isKids(it) })
+                    .sortedByDescending { (it.CommunityRating ?: 0.0) + (it.CriticRating ?: 0.0) / 100 }
+            },
+        )
+        return listOfNotNull(top[0], trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie")) + top.drop(1) +
+            withYears(rest, "Movie", year)
+    }
+
+    /** Genre rows in a new order on each visit, with a past year's best after every two of them. */
+    private fun withYears(rows: List<ShelfSpec>, type: String, year: Int): List<ShelfSpec> {
+        val years = (year - 1 downTo 2020).map { bestOfYear(type, it) }.iterator()
+        return buildList {
+            rows.shuffled().forEachIndexed { i, r ->
+                add(r)
+                if (i % 2 == 1 && years.hasNext()) add(years.next())
+            }
+            years.forEach { add(it) }
+        }
+    }
+
+    /** "أفضل أفلام 2023": the year's titles that pass the quality gate, best first. */
+    private fun bestOfYear(type: String, year: Int): ShelfSpec {
+        val movies = type == "Movie"
+        val title = (if (movies) "أفضل أفلام " else "أفضل مسلسلات ") + year
+        return ShelfSpec("${if (movies) "m" else "s"}:y$year", title) {
+            val l = libs()
+            // Early in the year there is too little: the current year also counts the last.
+            val years = if (year == LocalDate.now().year && LocalDate.now().monthValue < 4) "${year - 1},$year" else "$year"
+            query(if (movies) l.movies else l.series, type, mapOf("Years" to years, "MinCommunityRating" to 6.5, "Limit" to 400))
+                .sortedByDescending(Quality::score)
+        }
+    }
+
+    // ---------------------------------------------------------------- series
+
+    private val asianGenres = setOf(
+        "Mystery", "Thriller", "Suspense", "Horror", "Science Fiction", "Sci-Fi & Fantasy", "Fantasy",
+        "Action", "Action & Adventure", "Crime",
+    )
+
+    private fun seriesSpecs(): List<ShelfSpec> {
+        val g: (String, String, String) -> ShelfSpec = { key, title, genres ->
+            genreSpec(key, title, "tvshows", genres) { genre(libs().series, "Series", genres) }
+        }
+        val year = LocalDate.now().year
+        val top = listOf(
+            ShelfSpec("s:new", "حلقات جديدة", ordered = true) {
+                // Series with new episodes, newest first. Emby groups new episodes under their series.
+                val l = libs()
+                val lists: List<List<BaseItem>> = coroutineScope {
+                    l.series.map { lib ->
+                        async { runCatching { limited { emby.latest(lib, 40) } }.getOrDefault(emptyList<BaseItem>()) }
+                    }.awaitAll()
+                }
+                unique(lists.flatten()).filter { i: BaseItem ->
+                    Quality.isLatin(i) && !Quality.isKids(i) && (i.Type != "Series" || Quality.passes(i))
+                }
+            },
+            bestOfYear("Series", year),
+        )
+        val rest = listOf(
+            g("s:drama", "دراما", "Drama"),
+            g("s:crime", "جريمة", "Crime"),
+            g("s:mystery", "غموض", "Mystery"),
+            g("s:scifi", "خيال علمي وفانتازيا", "Science Fiction|Sci-Fi & Fantasy|Fantasy"),
+            g("s:horror", "رعب وإثارة", "Horror|Thriller|Suspense"),
+            g("s:action", "أكشن ومغامرة", "Action|Adventure|Action & Adventure"),
+            g("s:comedy", "كوميديا", "Comedy"),
+            g("s:war", "حرب وتاريخ", "War|History|War & Politics"),
+            ShelfSpec("s:mini", "مسلسلات قصيرة") {
+                // One season and finished, or marked as a mini-series.
+                query(libs().series, "Series", mapOf(
+                    "MinCommunityRating" to 7.3, "MinPremiereDate" to "1990-01-01",
+                    "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 500,
+                ), keep = {
+                    Quality.passes(it) && Quality.isLatin(it) && !Quality.isKids(it) &&
+                        ("Mini-Series" in it.Genres || (it.ChildCount == 1 && it.Status == "Ended"))
+                }).sortedByDescending(Quality::score)
+            },
+            ShelfSpec("s:korean", "كوري مختار") {
+                query(libs().asianSeries, "Series", mapOf(
+                    "MinCommunityRating" to 7.3, "MinPremiereDate" to "2010-01-01",
+                    "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 300,
+                ), keep = { Quality.passes(it) && !Quality.isKids(it) && it.Genres.any { g -> g in asianGenres } })
+                    .sortedByDescending(Quality::score)
+            },
+            ShelfSpec("s:anime", "أنمي مختار") {
+                query(libs().animeSeries, "Series", mapOf(
+                    "MinCommunityRating" to 8.0, "MinPremiereDate" to "1995-01-01",
+                    "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 300,
+                ), keep = { Quality.passes(it) && !Quality.isKids(it) && "Sport" !in it.Genres })
+                    .sortedByDescending(Quality::score)
+            },
+        )
+        return listOfNotNull(trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv")) + top +
+            withYears(rest, "Series", year)
+    }
+
+    // ---------------------------------------------------------------- home (personal)
+
+    /** Titles the user has already seen, by id and by title key, so personal rows only suggest new ones. */
+    private class Seen(val ids: Set<String>, val keys: Set<String>, val names: Map<String, String>)
+
+    private var seenCache: Seen? = null
+
+    private suspend fun seen(t: Taste): Seen = seenCache ?: run {
+        val ids = (t.love + t.like + t.faded + t.drop + t.want).toSet()
+        val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList())
+        Seen(ids, items.mapNotNull(Library::providerKey).toSet(), items.associate { it.Id to it.Name })
+            .also { seenCache = it }
+    }
+
+    /** Not seen, not started, and from a library the user browses. */
+    private fun fresh(i: BaseItem, s: Seen): Boolean {
+        if (i.Id in s.ids || Library.providerKey(i) in s.keys) return false
+        val u = i.UserData
+        if (u?.Played == true || (u?.PlayedPercentage ?: 0.0) > 0.0 || (u?.PlaybackPositionTicks ?: 0L) > 0L) return false
+        return Quality.allowedPath(i) && !Quality.isKids(i)
+    }
+
+    /**
+     * A personal row: hand-picked titles, then what Emby finds "more like" the user's favourites.
+     * A title that several favourites point to ranks higher; quality breaks ties.
+     */
+    private suspend fun tasteRow(row: TasteRow, t: Taste): List<BaseItem> = coroutineScope {
+        val s = seen(t)
+        val picks = async { runCatching { limited { emby.shelfByIds(row.picks) } }.getOrDefault(emptyList()) }
+        val similar = row.seeds.map { id -> async { runCatching { limited { emby.similar(id) } }.getOrDefault(emptyList()) } }
+        val weight = HashMap<String, Double>()
+        val best = LinkedHashMap<String, BaseItem>()
+        /** Title key → favourite id → how strongly that favourite points to it. */
+        val from = HashMap<String, HashMap<String, Double>>()
+        fun add(i: BaseItem, w: Double, seed: String? = null) {
+            val k = Library.dedupeKey(i)
+            val cur = best[k]
+            if (cur == null || (Library.is4K(cur) && !Library.is4K(i))) best[k] = i
+            weight[k] = (weight[k] ?: 0.0) + w
+            if (seed != null) from.getOrPut(k) { HashMap() }.merge(seed, w, Double::plus)
+        }
+        picks.await().forEach { add(it, 2.4) }
+        row.seeds.zip(similar.awaitAll()).forEach { (seed, list) ->
+            list.forEachIndexed { pos, i ->
+                if (row.genres.isEmpty() || i.Genres.any { it in row.genres }) add(i, 1.0 / (1 + pos / 6.0), seed)
+            }
+        }
+        val ranked = best.entries
+            .filter { (_, i) ->
+                fresh(i, s) && Quality.passes(i) && (row.asian || Quality.isLatin(i) || Quality.asianPath(i))
+            }
+            .sortedByDescending { (k, i) -> weight[k]!! + 0.35 * Quality.score(i) }
+        for ((k, i) in ranked) {
+            val names = from[k].orEmpty().entries.sortedByDescending { it.value }.mapNotNull { s.names[it.key] }.take(2)
+            val why = when {
+                names.isNotEmpty() -> "يشبه " + names.joinToString(" و ")
+                else -> "اخترته لك"
+            }
+            reasons.putIfAbsent(i.Id, why)
+        }
+        ranked.map { it.value }
+    }
+
+    private fun homeSpecs(): List<ShelfSpec> {
+        val t = taste
+        val personal = t?.rows?.map { r -> ShelfSpec("h:${r.key}", r.title) { tasteRow(r, t) } }.orEmpty()
+        val because = t?.because?.takeIf { it.isNotEmpty() }?.let { list ->
+            val seed = list[LocalDate.now().dayOfYear % list.size]
+            var spec: ShelfSpec? = null
+            ShelfSpec("h:because", "لأن عجبك") {
+                seen(t).names[seed]?.let { spec?.title = "لأن عجبك $it" }
+                tasteRow(TasteRow("because", "", seeds = listOf(seed)), t)
+            }.also { spec = it }
+        }
+        val general = listOf(
+            ShelfSpec("h:fresh", "جديد ويستاهل") {
+                val l = libs()
+                val since = LocalDate.now().minusDays(365).toString()
+                val q = mapOf("MinPremiereDate" to since, "MinCommunityRating" to 7.0, "Limit" to 200)
+                coroutineScope {
+                    val m = async { query(l.movies, "Movie", q) }
+                    val s = async { query(l.series, "Series", q) }
+                    (m.await() + s.await()).sortedByDescending(Quality::score)
+                }
+            },
+            ShelfSpec("h:top", "الأعلى تقييماً") {
+                val l = libs()
+                val q = mapOf(
+                    "MinCommunityRating" to 8.0, "MinPremiereDate" to "1990-01-01",
+                    "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 150,
+                )
+                coroutineScope {
+                    val m = async { query(l.movies, "Movie", q) }
+                    val s = async { query(l.series, "Series", q) }
+                    (m.await() + s.await()).sortedByDescending(Quality::score)
+                }
+            },
+        )
+        // Once "قائمتي" exists (seeded from this list), it takes this row's place.
+        val want = t?.want?.takeIf { it.isNotEmpty() && lists.mine.isEmpty() }?.let { ids ->
+            ShelfSpec("h:want", "ودّك تشوفه") {
+                runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList())
+                    .filter { it.UserData?.Played != true }
+            }
+        }
+        val faded = t?.faded?.takeIf { it.isNotEmpty() }?.let { ids ->
+            ShelfSpec("h:faded", "عجبتك وما كمّلتها") {
+                runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList())
+                    .filter { it.UserData?.Played != true }
+            }
+        }
+        val byKey = personal.associateBy { it.key }
+        val list = marvel?.let { w -> ShelfSpec("h:marvel", watchListTitle(w), ordered = true) { watchList(w) } }
+        val news = ShelfSpec("h:news", "ناطر الجديد · نزل شي جديد", ordered = true) { waitingNews() }
+        val mine = ShelfSpec("h:mine", "قائمتي", ordered = true) { myList() }
+        // One past year's best, movies or series, different on each visit.
+        val pastYear = bestOfYear(if (Math.random() < 0.5) "Movie" else "Series", (2020..LocalDate.now().year - 1).random())
+        return listOfNotNull(
+            news, list, mine, trendingSpec("h:trend", "ترند هالأسبوع", "all"), byKey["h:mystery"], because, general[0], byKey["h:zombie"], byKey["h:dark"], want,
+            byKey["h:anime"], pastYear, general[1], faded,
+        ) + personal.filter { it.key !in setOf("h:mystery", "h:zombie", "h:dark", "h:anime") }
+    }
+}
+
+
+@Serializable
+data class WatchList(val release: String = "", val film: String = "", val items: List<WatchEntry> = emptyList())
+
+@Serializable
+data class WatchEntry(
+    val key: String, val id: String, val season: Int? = null, val prio: Int = 5, val note: String = "", val done: Boolean = false,
+)

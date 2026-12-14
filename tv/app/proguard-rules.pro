@@ -1,0 +1,6 @@
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.**
+-keep,includedescriptorclasses class com.hftv.tv.data.**$$serializer { *; }
+-keepclassmembers class com.hftv.tv.data.** { *** Companion; }
+-keepclasseswithmembers class com.hftv.tv.data.** { kotlinx.serialization.KSerializer serializer(...); }
+-keepclassmembers class com.hftv.tv.data.** { <fields>; }

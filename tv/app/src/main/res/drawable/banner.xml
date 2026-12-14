@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180 launcher banner: "HFTV" in block letters -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path android:fillColor="#FF14161C" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#FF1E2A36" android:pathData="M0,120L320,60L320,180L0,180z" />
+    <!-- H -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M60,60h12v60h-12z M96,60h12v60h-12z M72,84h24v12h-24z" />
+    <!-- F -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M120,60h12v60h-12z M132,60h32v12h-32z M132,84h24v12h-24z" />
+    <!-- T -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M176,60h44v12h-44z M192,72h12v48h-12z" />
+    <!-- V -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M232,60L246,60L256,100L266,60L280,60L262,120L250,120z" />
+    <path android:fillColor="#FF4FC3F7" android:pathData="M60,132h220v5h-220z" />
+</vector>

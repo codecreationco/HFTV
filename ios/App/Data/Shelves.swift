@@ -1,0 +1,472 @@
+import Foundation
+
+/** The three browse pages. Home is personal; Movies and Series are the same for everyone. */
+enum Page: String { case home, movies, series }
+
+/** Where a row's "عرض الكل" goes: the full grid of that genre. */
+struct MoreLink: Hashable {
+    var title: String
+    var type: String
+    var genres: String
+}
+
+/** One row of a page: its title, and how to fill it (ranked, best first). */
+struct ShelfSpec: Identifiable {
+    let key: String
+    var title: String
+    var more: MoreLink? = nil
+    /** Kept in its own order (newest, a list to follow); every other row is mixed on each visit. */
+    var ordered = false
+    let load: () async -> [BaseItem]
+    var id: String { key }
+}
+
+/** A different row on each visit: drawn from the best of the ranked list, the higher ones more likely. */
+func mixRow(_ ranked: [BaseItem], show: Int = 60, pool: Int = 120) -> [BaseItem] {
+    Array(ranked.prefix(pool).enumerated()
+        .map { (i, item) in (pow(Double.random(in: 0..<1), 1 + Double(i) / 15), item) }
+        .sorted { $0.0 > $1.0 }
+        .prefix(show)
+        .map(\.1))
+}
+
+/** A dictionary several tasks may write at once. */
+final class Locked<V>: @unchecked Sendable {
+    private var map: [String: V] = [:]
+    private let lock = NSLock()
+    subscript(_ k: String) -> V? {
+        get { lock.lock(); defer { lock.unlock() }; return map[k] }
+        set { lock.lock(); map[k] = newValue; lock.unlock() }
+    }
+    func putIfAbsent(_ k: String, _ v: V) { lock.lock(); if map[k] == nil { map[k] = v }; lock.unlock() }
+}
+
+/** At most a few requests at once: the server is shared. */
+actor Gate {
+    private var free: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(_ n: Int) { free = n }
+    func enter() async {
+        if free > 0 { free -= 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func leave() {
+        if waiters.isEmpty { free += 1 } else { waiters.removeFirst().resume() }
+    }
+}
+
+/** Runs f on every element at once (through the gate) and keeps the order. */
+func parallel<T, R: Sendable>(_ xs: [T], _ f: @escaping (T) async -> R) async -> [R] {
+    await withTaskGroup(of: (Int, R).self) { g in
+        for (i, x) in xs.enumerated() { g.addTask { (i, await f(x)) } }
+        var out = [(Int, R)]()
+        for await r in g { out.append(r) }
+        return out.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+}
+
+/** The rows of each page: the same ranking as the TV. */
+final class Shelves: @unchecked Sendable {
+    static let shared = Shelves()
+
+    private var emby: Emby { Emby.shared }
+    private let gate = Gate(8)
+
+    /** Item id → why it is suggested ("يشبه Dark و Lost"). */
+    let reasons = Locked<String>()
+    /** Row key → a title found while loading ("لأن عجبك Dark"). */
+    let titles = Locked<String>()
+    /** Series id → its first new episode, for "ناطر الجديد": one tap plays what is new. */
+    let jumpTo = Locked<BaseItem>()
+
+    private var personal = Personal(taste: nil, marvel: nil, tmdb: nil, mine: [], waiting: [])
+
+    private struct Libs {
+        var movies: [String] = []
+        var series: [String] = []
+        var anime: [String] = []
+        var asian: [String] = []
+    }
+    private let cacheLock = NSLock()
+    private var _libs: Libs?
+    private var libsCache: Libs? {
+        get { cacheLock.lock(); defer { cacheLock.unlock() }; return _libs }
+        set { cacheLock.lock(); _libs = newValue; cacheLock.unlock() }
+    }
+
+    private func libs() async -> Libs {
+        if let l = libsCache { return l }
+        let views = (try? await emby.views()) ?? []
+        func id(_ n: String) -> String? { views.first { $0.title.caseInsensitiveCompare(n) == .orderedSame }?.id }
+        let l = Libs(
+            movies: [id("Movies"), id("Movies - 4K")].compactMap { $0 },
+            series: [id("TV"), id("TV - 4K")].compactMap { $0 },
+            anime: [id("TV - Anime")].compactMap { $0 },
+            asian: [id("TV - Asian")].compactMap { $0 }
+        )
+        libsCache = l
+        return l
+    }
+
+    private func limited<T>(_ f: () async throws -> T) async rethrows -> T {
+        await gate.enter()
+        defer { Task { await gate.leave() } }
+        return try await f()
+    }
+
+    private func items(_ ids: [String]) async -> [BaseItem] {
+        (try? await limited { try await emby.byIds(ids) }) ?? []
+    }
+
+    @MainActor
+    func specs(_ page: Page) -> [ShelfSpec] {
+        personal = UserLists.shared.personal
+        switch page {
+        case .home: return homeSpecs()
+        case .movies: return movieSpecs()
+        case .series: return seriesSpecs()
+        }
+    }
+
+    // ---------------------------------------------------------------- shared helpers
+
+    private func unique(_ xs: [BaseItem]) -> [BaseItem] {
+        var seen = Set<String>()
+        return Library.dedupe(xs).filter { seen.insert("\($0.title.lowercased())|\($0.productionYear ?? 0)").inserted }
+    }
+
+    private static func general(_ i: BaseItem) -> Bool { Quality.passes(i) && Quality.isLatin(i) && !Quality.isKids(i) }
+
+    private func query(_ libs: [String], _ type: String, _ q: [String: Any?], keep: @escaping (BaseItem) -> Bool = Shelves.general) async -> [BaseItem] {
+        let lists = await parallel(libs) { lib -> [BaseItem] in
+            var p = q
+            p["ParentId"] = lib
+            p["IncludeItemTypes"] = type
+            return (try? await self.limited { try await self.emby.shelfItems(p) }) ?? []
+        }
+        return unique(lists.flatMap { $0 }).filter(keep)
+    }
+
+    private func genre(_ libs: [String], _ type: String, _ genres: String, min: Double = 6.5) async -> [BaseItem] {
+        await query(libs, type, [
+            "Genres": genres, "MinCommunityRating": min, "MinPremiereDate": "1990-01-01",
+            "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 300,
+        ]).sorted { Quality.score($0) > Quality.score($1) }
+    }
+
+    private func byScore(_ xs: [BaseItem]) -> [BaseItem] { xs.sorted { Quality.score($0) > Quality.score($1) } }
+
+    private var thisYear: Int { Calendar.current.component(.year, from: Date()) }
+
+    private func trendingSpec(_ key: String, _ title: String, _ kind: String) -> ShelfSpec? {
+        guard let k = personal.tmdb, !k.isEmpty else { return nil }
+        return ShelfSpec(key: key, title: title, ordered: true) { [self] in
+            let list = await Trending(key: k).week(kind)
+            for (i, item) in list.enumerated() { reasons.putIfAbsent(item.id, "رقم \(i + 1) بالترند هالأسبوع") }
+            return list
+        }
+    }
+
+    /** "أفضل أفلام 2023": the year's titles that pass the quality gate, best first. */
+    private func bestOfYear(_ type: String, _ year: Int) -> ShelfSpec {
+        let movies = type == "Movie"
+        return ShelfSpec(key: "\(movies ? "m" : "s"):y\(year)", title: (movies ? "أفضل أفلام " : "أفضل مسلسلات ") + "\(year)") { [self] in
+            let l = await libs()
+            let month = Calendar.current.component(.month, from: Date())
+            let years = year == thisYear && month < 4 ? "\(year - 1),\(year)" : "\(year)"
+            return byScore(await query(movies ? l.movies : l.series, type, ["Years": years, "MinCommunityRating": 6.5, "Limit": 400]))
+        }
+    }
+
+    /** Genre rows in a new order on each visit, with a past year's best after every two of them. */
+    private func withYears(_ rows: [ShelfSpec], _ type: String) -> [ShelfSpec] {
+        var years = Array((2020...(thisYear - 1)).reversed()).map { bestOfYear(type, $0) }
+        var out: [ShelfSpec] = []
+        for (i, r) in rows.shuffled().enumerated() {
+            out.append(r)
+            if i % 2 == 1, !years.isEmpty { out.append(years.removeFirst()) }
+        }
+        return out + years
+    }
+
+    // ---------------------------------------------------------------- movies
+
+    private func movieSpecs() -> [ShelfSpec] {
+        func g(_ key: String, _ title: String, _ genres: String) -> ShelfSpec {
+            ShelfSpec(key: key, title: title, more: MoreLink(title: title, type: "Movie", genres: genres)) { [self] in
+                await genre(await libs().movies, "Movie", genres)
+            }
+        }
+        let new = ShelfSpec(key: "m:new", title: "أُضيف حديثاً", ordered: true) { [self] in
+            await query(await libs().movies, "Movie", ["SortBy": "DateCreated", "SortOrder": "Descending", "Limit": 200, "MinCommunityRating": 6.5])
+        }
+        let rest = [
+            g("m:action", "أكشن", "Action"),
+            g("m:thriller", "إثارة", "Thriller"),
+            g("m:horror", "رعب", "Horror"),
+            g("m:crime", "جريمة", "Crime"),
+            g("m:mystery", "غموض", "Mystery"),
+            g("m:scifi", "خيال علمي", "Science Fiction"),
+            g("m:drama", "دراما", "Drama"),
+            g("m:comedy", "كوميديا", "Comedy"),
+            g("m:war", "حرب وتاريخ", "War|History"),
+            g("m:adventure", "مغامرة وفانتازيا", "Adventure|Fantasy"),
+            ShelfSpec(key: "m:europe", title: "أوروبي مميز") { [self] in
+                byScore(await query(await libs().movies, "Movie", [
+                    "MinCommunityRating": 7.0, "MinPremiereDate": "1990-01-01",
+                    "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 1500,
+                ], keep: { Quality.passes($0) && Quality.european($0) && !Quality.isKids($0) }))
+            },
+            ShelfSpec(key: "m:classics", title: "كلاسيكيات") { [self] in
+                await query(await libs().movies, "Movie", [
+                    "MinCommunityRating": 8.0, "MaxPremiereDate": "1989-12-31",
+                    "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 200,
+                ], keep: { Quality.classic($0) && Quality.isLatin($0) && !Quality.isKids($0) })
+                    .sorted { ($0.communityRating ?? 0) + ($0.criticRating ?? 0) / 100 > ($1.communityRating ?? 0) + ($1.criticRating ?? 0) / 100 }
+            },
+        ]
+        return [new, trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie"), bestOfYear("Movie", thisYear)].compactMap { $0 }
+            + withYears(rest, "Movie")
+    }
+
+    // ---------------------------------------------------------------- series
+
+    private static let asianGenres: Set<String> = [
+        "Mystery", "Thriller", "Suspense", "Horror", "Science Fiction", "Sci-Fi & Fantasy", "Fantasy",
+        "Action", "Action & Adventure", "Crime",
+    ]
+
+    private func seriesSpecs() -> [ShelfSpec] {
+        func g(_ key: String, _ title: String, _ genres: String) -> ShelfSpec {
+            ShelfSpec(key: key, title: title, more: MoreLink(title: title, type: "Series", genres: genres)) { [self] in
+                await genre(await libs().series, "Series", genres)
+            }
+        }
+        let new = ShelfSpec(key: "s:new", title: "حلقات جديدة", ordered: true) { [self] in
+            let lists = await parallel(await libs().series) { lib in
+                (try? await self.limited { try await self.emby.latest(parentId: lib, limit: 40) }) ?? []
+            }
+            return unique(lists.flatMap { $0 }).filter { Quality.isLatin($0) && !Quality.isKids($0) && (!$0.isSeries || Quality.passes($0)) }
+        }
+        let rest = [
+            g("s:drama", "دراما", "Drama"),
+            g("s:crime", "جريمة", "Crime"),
+            g("s:mystery", "غموض", "Mystery"),
+            g("s:scifi", "خيال علمي وفانتازيا", "Science Fiction|Sci-Fi & Fantasy|Fantasy"),
+            g("s:horror", "رعب وإثارة", "Horror|Thriller|Suspense"),
+            g("s:action", "أكشن ومغامرة", "Action|Adventure|Action & Adventure"),
+            g("s:comedy", "كوميديا", "Comedy"),
+            g("s:war", "حرب وتاريخ", "War|History|War & Politics"),
+            ShelfSpec(key: "s:mini", title: "مسلسلات قصيرة") { [self] in
+                byScore(await query(await libs().series, "Series", [
+                    "MinCommunityRating": 7.3, "MinPremiereDate": "1990-01-01",
+                    "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 500,
+                ], keep: { i in
+                    Shelves.general(i) && (i.genreList.contains("Mini-Series") || (i.childCount == 1 && i.status == "Ended"))
+                }))
+            },
+            ShelfSpec(key: "s:korean", title: "كوري مختار") { [self] in
+                byScore(await query(await libs().asian, "Series", [
+                    "MinCommunityRating": 7.3, "MinPremiereDate": "2010-01-01",
+                    "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 300,
+                ], keep: { i in Quality.passes(i) && !Quality.isKids(i) && i.genreList.contains { Shelves.asianGenres.contains($0) } }))
+            },
+            ShelfSpec(key: "s:anime", title: "أنمي مختار") { [self] in
+                byScore(await query(await libs().anime, "Series", [
+                    "MinCommunityRating": 8.0, "MinPremiereDate": "1995-01-01",
+                    "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 300,
+                ], keep: { i in Quality.passes(i) && !Quality.isKids(i) && !i.genreList.contains("Sport") }))
+            },
+        ]
+        return [trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv"), new, bestOfYear("Series", thisYear)].compactMap { $0 }
+            + withYears(rest, "Series")
+    }
+
+    // ---------------------------------------------------------------- home (personal)
+
+    private struct Seen { var ids: Set<String>; var keys: Set<String>; var names: [String: String] }
+    private var _seen: Seen?
+    private var seenCache: Seen? {
+        get { cacheLock.lock(); defer { cacheLock.unlock() }; return _seen }
+        set { cacheLock.lock(); _seen = newValue; cacheLock.unlock() }
+    }
+
+    private func seen(_ t: Taste) async -> Seen {
+        if let s = seenCache { return s }
+        let ids = t.allSeen
+        let xs = await items(Array(ids))
+        let s = Seen(ids: ids, keys: Set(xs.compactMap(Library.providerKey)), names: Dictionary(xs.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
+        seenCache = s
+        return s
+    }
+
+    private func fresh(_ i: BaseItem, _ s: Seen) -> Bool {
+        if s.ids.contains(i.id) { return false }
+        if let k = Library.providerKey(i), s.keys.contains(k) { return false }
+        if i.played || (i.userData?.playedPercentage ?? 0) > 0 || i.positionTicks > 0 { return false }
+        return Quality.allowedPath(i) && !Quality.isKids(i)
+    }
+
+    /** Hand-picked titles, then what Emby finds "more like" the user's favourites; several pointing to one ranks it higher. */
+    private func tasteRow(_ row: TasteRow, _ t: Taste) async -> [BaseItem] {
+        let s = await seen(t)
+        async let picks = items(row.picks ?? [])
+        let seeds = row.seeds ?? []
+        let similar = await parallel(seeds) { id in (try? await self.limited { try await self.emby.similar(id) }) ?? [] }
+        var weight: [String: Double] = [:]
+        var best: [String: BaseItem] = [:]
+        var order: [String] = []
+        var from: [String: [String: Double]] = [:]
+        func add(_ i: BaseItem, _ w: Double, _ seed: String? = nil) {
+            let k = Library.dedupeKey(i)
+            if let cur = best[k] {
+                if Library.is4K(cur) && !Library.is4K(i) { best[k] = i }
+            } else {
+                best[k] = i
+                order.append(k)
+            }
+            weight[k, default: 0] += w
+            if let seed { from[k, default: [:]][seed, default: 0] += w }
+        }
+        for i in await picks { add(i, 2.4) }
+        let genres = row.genres ?? []
+        for (seed, list) in zip(seeds, similar) {
+            for (pos, i) in list.enumerated() where genres.isEmpty || i.genreList.contains(where: { genres.contains($0) }) {
+                add(i, 1.0 / (1 + Double(pos) / 6), seed)
+            }
+        }
+        let asian = row.asian ?? false
+        let ranked = order
+            .compactMap { k -> (String, BaseItem)? in best[k].map { (k, $0) } }
+            .filter { fresh($0.1, s) && Quality.passes($0.1) && (asian || Quality.isLatin($0.1) || Quality.asianPath($0.1)) }
+            .sorted { weight[$0.0]! + 0.35 * Quality.score($0.1) > weight[$1.0]! + 0.35 * Quality.score($1.1) }
+        for (k, i) in ranked {
+            let names = (from[k] ?? [:]).sorted { $0.value > $1.value }.compactMap { s.names[$0.key] }.prefix(2)
+            reasons.putIfAbsent(i.id, names.isEmpty ? "اخترته لك" : "يشبه " + names.joined(separator: " و "))
+        }
+        return ranked.map(\.1)
+    }
+
+    /** The list in its own order, without what is finished (marked done on the list page, or played). */
+    private func watchList(_ w: WatchList) async -> [BaseItem] {
+        let entries = w.items ?? []
+        var ids: [String] = []
+        for e in entries where !ids.contains(e.id) { ids.append(e.id) }
+        let found = Dictionary(await items(ids).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var seasonal: [String] = []
+        for e in entries where e.season != nil && !seasonal.contains(e.id) { seasonal.append(e.id) }
+        let seasonLists = await parallel(seasonal) { id in (try? await self.limited { try await self.emby.seasons(id) }) ?? [] }
+        let seasons = Dictionary(zip(seasonal, seasonLists).map { ($0, $1) }, uniquingKeysWith: { a, _ in a })
+        let labels = ["", "لازم", "إذا عندك وقت", "مو لازم بس مؤثر", "مو لازم بس حلو", "مو لازم"]
+        var out: [BaseItem] = []
+        var shown = Set<String>()
+        for e in entries {
+            guard let i = found[e.id], !shown.contains(e.id) else { continue }
+            let finished: Bool
+            if e.done == true { finished = true }
+            else if let n = e.season { finished = seasons[e.id]?.first(where: { $0.indexNumber == n })?.played ?? false }
+            else { finished = i.played }
+            if finished { continue }
+            shown.insert(e.id)
+            out.append(i)
+            let p = e.prio ?? 5
+            let parts = [p >= 0 && p < labels.count ? labels[p] : "", e.season.map { "الموسم \($0)" } ?? "", e.note ?? ""]
+            reasons[i.id] = parts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        }
+        return out
+    }
+
+    private func watchListTitle(_ w: WatchList) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        guard let r = w.release.flatMap({ f.date(from: $0) }) else { return "قائمة مارفل" }
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()), to: r).day ?? 0
+        switch days {
+        case 2...: return "قبل Doomsday · باقي \(days) أيام"
+        case 1: return "قبل Doomsday · باقي يوم"
+        case 0: return "Doomsday بالسينما اليوم"
+        default: return "قائمة مارفل"
+        }
+    }
+
+    /** "قائمتي": titles the user added, newest first, without what they finished. */
+    private func myList(_ mine: [Mine]) async -> [BaseItem] {
+        let ids = mine.map(\.id)
+        let found = Dictionary(await items(ids).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ids.compactMap { found[$0] }.filter { !$0.played }
+    }
+
+    /** "ناطر الجديد": only the series that got something new since the user caught up. */
+    func waitingNews(_ waiting: [Waiting]) async -> [BaseItem] {
+        let news = await parallel(waiting) { w in (w.id, await UserLists.news(w)) }.filter { $0.1 != nil }
+        if news.isEmpty { return [] }
+        let found = Dictionary(await items(news.map(\.0)).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return news.compactMap { pair -> BaseItem? in
+            let (id, n) = pair
+            guard let i = found[id], let n else { return nil }
+            reasons[id] = n.label
+            jumpTo[id] = n.first
+            return i
+        }
+    }
+
+    private func homeSpecs() -> [ShelfSpec] {
+        let t = personal.taste
+        let waiting = personal.waiting
+        var personalRows: [String: ShelfSpec] = [:]
+        var personalOrder: [String] = []
+        if let t {
+            for r in t.rows ?? [] {
+                let key = "h:\(r.key)"
+                personalRows[key] = ShelfSpec(key: key, title: r.title) { [self] in await tasteRow(r, t) }
+                personalOrder.append(key)
+            }
+        }
+        var because: ShelfSpec?
+        if let t, let list = t.because, !list.isEmpty {
+            let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
+            let seed = list[day % list.count]
+            because = ShelfSpec(key: "h:because", title: "لأن عجبك") { [self] in
+                if let n = await seen(t).names[seed] { titles["h:because"] = "لأن عجبك \(n)" }
+                return await tasteRow(TasteRow(key: "because", title: "", seeds: [seed]), t)
+            }
+        }
+        let fresh = ShelfSpec(key: "h:fresh", title: "جديد ويستاهل") { [self] in
+            let l = await libs()
+            let since = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-365 * 86400)).prefix(10)
+            let q: [String: Any?] = ["MinPremiereDate": String(since), "MinCommunityRating": 7.0, "Limit": 200]
+            async let m = query(l.movies, "Movie", q)
+            async let s = query(l.series, "Series", q)
+            return byScore(await m + s)
+        }
+        let top = ShelfSpec(key: "h:top", title: "الأعلى تقييماً") { [self] in
+            let l = await libs()
+            let q: [String: Any?] = [
+                "MinCommunityRating": 8.0, "MinPremiereDate": "1990-01-01",
+                "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 150,
+            ]
+            async let m = query(l.movies, "Movie", q)
+            async let s = query(l.series, "Series", q)
+            return byScore(await m + s)
+        }
+        let faded = (t?.faded).flatMap { ids in
+            ids.isEmpty ? nil : ShelfSpec(key: "h:faded", title: "عجبتك وما كمّلتها") { [self] in await items(ids).filter { !$0.played } }
+        }
+        let news = waiting.isEmpty ? nil : ShelfSpec(key: "h:news", title: "ناطر الجديد · نزل شي جديد", ordered: true) { [self] in
+            await waitingNews(waiting)
+        }
+        let wanted = personal.mine
+        let mine = ShelfSpec(key: "h:mine", title: "قائمتي", ordered: true) { [self] in await myList(wanted) }
+        let marvel = personal.marvel.map { w in
+            ShelfSpec(key: "h:marvel", title: watchListTitle(w), ordered: true) { [self] in await watchList(w) }
+        }
+        let pastYear = bestOfYear(Bool.random() ? "Movie" : "Series", Int.random(in: 2020...(thisYear - 1)))
+        let main: [ShelfSpec?] = [
+            news, marvel, mine, trendingSpec("h:trend", "ترند هالأسبوع", "all"), personalRows["h:mystery"], because, fresh,
+            personalRows["h:zombie"], personalRows["h:dark"], personalRows["h:anime"], pastYear, top, faded,
+        ]
+        let used: Set<String> = ["h:mystery", "h:zombie", "h:dark", "h:anime"]
+        return main.compactMap { $0 } + personalOrder.filter { !used.contains($0) }.compactMap { personalRows[$0] }
+    }
+}

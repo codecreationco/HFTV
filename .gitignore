@@ -1,0 +1,15 @@
+# Local-only: Emby session token, probe reports, anything account-specific
+.local/
+__pycache__/
+*.pyc
+
+# Only the TV and iPhone apps go to the repo
+tools/
+
+# Build outputs
+*.apk
+ios/build/
+ios/*.xcodeproj
+ios/Payload/
+*.ipa
+.DS_Store
