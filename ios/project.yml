@@ -22,9 +22,11 @@ targets:
       - App
       - path: Resources/Fonts
         buildPhase: resources
+      - Resources/Assets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hftv.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: App/Info.plist
       properties:
