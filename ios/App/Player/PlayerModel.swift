@@ -84,8 +84,16 @@ final class PlayerModel: NSObject, ObservableObject {
             var item = asked
             if let hd, hd.id != owner.id, let m = await matching(asked, hd) { item = m }
             if item.chapters == nil, let full = try? await emby.item(item.id) { item = full }
-            let resume = item.positionTicks > 0 ? item.positionTicks : asked.positionTicks
-            let ticks = req.startTicks ?? (item.played ? 0 : resume)
+            // Dubbed and original copies share progress on the server. If the user watches the other
+            // copy, this one's position is not theirs: start at the beginning, and make this the copy.
+            // The 1080p and 4K copies count as one copy.
+            let versions = Versions.shared
+            let mine = hd ?? owner
+            let borrowed = versions.isOtherCopy(key: key, ownerId: mine.id)
+                && (uhd == nil || versions.isOtherCopy(key: key, ownerId: uhd!.id))
+            if let key { Task { await versions.choose(key, ownerId: mine.id) } }
+            let resume = borrowed ? 0 : (item.positionTicks > 0 ? item.positionTicks : asked.positionTicks)
+            let ticks = req.startTicks ?? ((item.played && !borrowed) ? 0 : resume)
             reducedKey = "reduced:" + (key ?? owner.id)
             let h = UserDefaults.standard.integer(forKey: reducedKey)
             reduced = reducedLevels.first { $0.height == h }

@@ -43,6 +43,8 @@ struct RemoteImage: View {
 /** What a tap on a title does: continue what is started, play what is new, otherwise open its page. */
 @MainActor
 func openOrContinue(_ item: BaseItem, nav: Nav, router: PlayerRouter) {
+    // The user watches the other language copy: show this one's page rather than resume borrowed progress.
+    if Versions.shared.isOtherCopy(item) { nav.push(item); return }
     if let jump = Shelves.shared.jumpTo[item.id] { router.play(jump.id, from: 0); return }
     if item.isEpisode { router.play(item.id); return }
     if !item.isSeries && item.positionTicks > 0 { router.play(item.id); return }
@@ -91,7 +93,7 @@ struct PosterCard: View {
                     .frame(width: width, height: width * 1.5)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(alignment: .bottom) {
-                        if item.progress > 0.01 { ProgressLine(value: item.progress).padding(6) }
+                        if Versions.shared.progress(item) > 0.01 { ProgressLine(value: Versions.shared.progress(item)).padding(6) }
                     }
                     .overlay(alignment: .topLeading) {
                         if let badge {
@@ -127,7 +129,7 @@ struct ThumbCard: View {
                 RemoteImage(url: Library.thumbUrl(item))
                     .frame(width: width, height: width * 9 / 16)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(alignment: .bottom) { ProgressLine(value: item.progress).padding(8) }
+                    .overlay(alignment: .bottom) { ProgressLine(value: Versions.shared.progress(item)).padding(8) }
                     .overlay { Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.9)).shadow(radius: 6) }
                 Text(item.isEpisode ? (item.seriesName ?? item.title) : item.title)
                     .font(.plex(13, .medium)).foregroundStyle(.white).lineLimit(1)

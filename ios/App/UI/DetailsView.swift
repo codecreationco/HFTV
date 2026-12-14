@@ -7,6 +7,8 @@ final class DetailsModel: ObservableObject {
     @Published var seasonId: String?
     @Published var episodes: [String: [BaseItem]] = [:]
     @Published var nextUp: BaseItem?
+    /** The user watches the other language copy, so the progress shown here is not theirs. */
+    @Published var borrowed = false
     @Published var similar: [BaseItem] = []
 
     init(item: BaseItem) { self.item = item }
@@ -14,13 +16,17 @@ final class DetailsModel: ObservableObject {
     func load() async {
         let id = item.isEpisode ? (item.seriesId ?? item.id) : item.id
         if let full = try? await Emby.shared.item(id) { item = full }
+        var key = Library.providerKey(item)
+        if item.isSeries { key = await Versions.shared.keyForSeries(id) }
+        borrowed = Versions.shared.isOtherCopy(key: key, ownerId: id)
         async let sim = try? Emby.shared.similar(id, limit: 20)
         if item.isSeries {
             async let next = try? Emby.shared.nextUp(limit: 1, seriesId: id)
             let ss = ((try? await Emby.shared.seasons(id)) ?? []).sorted { ($0.indexNumber ?? 0) < ($1.indexNumber ?? 0) }
             // Specials last: most people start at season 1.
             seasons = ss.filter { ($0.indexNumber ?? 0) > 0 } + ss.filter { ($0.indexNumber ?? 0) == 0 }
-            nextUp = await next?.first
+            let n = await next?.first
+            nextUp = borrowed ? nil : n
             let start = seasons.first { $0.id == nextUp?.seasonId } ?? seasons.first
             if let s = start { await pick(s.id) }
         }
@@ -135,7 +141,7 @@ struct DetailsView: View {
         if item.isSeries {
             let first = model.seasonId.flatMap { model.episodes[$0]?.first }
             let next = model.nextUp ?? first
-            let resuming = (next?.positionTicks ?? 0) > 0
+            let resuming = !model.borrowed && (next?.positionTicks ?? 0) > 0
             let label: String = {
                 guard let n = next else { return "تشغيل" }
                 return resuming ? "أكمل \(n.episodeLabel) من \(clock(Double(n.positionTicks) / ticksPerSecond))" : "شغّل \(n.episodeLabel)"
@@ -143,7 +149,7 @@ struct DetailsView: View {
             PillButton(title: label, icon: "play.fill", primary: true) {
                 if let n = next { router.play(n.id, from: resuming ? nil : 0) }
             }
-        } else if item.positionTicks > 0 && !item.played {
+        } else if !model.borrowed && item.positionTicks > 0 && !item.played {
             PillButton(title: "أكمل من \(clock(Double(item.positionTicks) / ticksPerSecond))", icon: "play.fill", primary: true) {
                 router.play(item.id)
             }
@@ -176,7 +182,7 @@ struct DetailsView: View {
             }
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(model.seasonId.flatMap { model.episodes[$0] } ?? []) { ep in
-                    EpisodeRow(ep: ep) { router.play(ep.id, from: ep.played ? 0 : nil) }
+                    EpisodeRow(ep: ep) { router.play(ep.id, from: (ep.played || model.borrowed) ? 0 : nil) }
                 }
             }
             .padding(.horizontal, 16)
