@@ -11,7 +11,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -52,9 +58,20 @@ fun ItemMenu(item: BaseItem, inResume: Boolean, onClose: () -> Unit) {
     val key = app.versions.keyOf(item)
     val hidden = app.lists.isHidden(owner, key)
     val first = remember { FocusRequester() }
+    // The menu opens while the select button is still held. Its release (and the repeats while held)
+    // must not press the first option, so the menu only listens from the next fresh press on.
+    var armed by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onClose) {
         Column(
-            Modifier.width(300.dp).background(Base, RoundedCornerShape(16.dp)).padding(18.dp),
+            Modifier.width(300.dp).background(Base, RoundedCornerShape(16.dp)).padding(18.dp)
+                .onPreviewKeyEvent { e ->
+                    if (armed) return@onPreviewKeyEvent false
+                    when {
+                        e.type == KeyEventType.KeyUp -> { armed = true; true }
+                        e.nativeKeyEvent.repeatCount > 0 -> true
+                        else -> { armed = true; false }
+                    }
+                },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
