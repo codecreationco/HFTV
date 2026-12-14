@@ -98,9 +98,10 @@ struct DetailsView: View {
 
     private var header: some View {
         ZStack(alignment: .bottomLeading) {
-            RemoteImage(url: Library.backdropUrl(item) ?? Library.posterUrl(item))
-                .frame(height: 300)
-                .frame(maxWidth: .infinity)
+            // A filled image reports its own (wider) size; an overlay on a clear box keeps the page at screen width.
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay { RemoteImage(url: Library.backdropUrl(item) ?? Library.posterUrl(item)) }
                 .clipped()
             LinearGradient(colors: [.clear, Theme.base.opacity(0.6), Theme.base], startPoint: .center, endPoint: .bottom)
             HStack {
