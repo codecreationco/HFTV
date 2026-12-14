@@ -154,6 +154,12 @@ final class Shelves: @unchecked Sendable {
         ]).sorted { Quality.score($0) > Quality.score($1) }
     }
 
+    static func classicScore(_ i: BaseItem) -> Double {
+        let r: Double = i.communityRating ?? 0
+        let c: Double = i.criticRating ?? 0
+        return r + c / 100
+    }
+
     private func byScore(_ xs: [BaseItem]) -> [BaseItem] { xs.sorted { Quality.score($0) > Quality.score($1) } }
 
     private var thisYear: Int { Calendar.current.component(.year, from: Date()) }
@@ -222,7 +228,7 @@ final class Shelves: @unchecked Sendable {
                     "MinCommunityRating": 8.0, "MaxPremiereDate": "1989-12-31",
                     "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 200,
                 ], keep: { Quality.classic($0) && Quality.isLatin($0) && !Quality.isKids($0) })
-                    .sorted { ($0.communityRating ?? 0) + ($0.criticRating ?? 0) / 100 > ($1.communityRating ?? 0) + ($1.criticRating ?? 0) / 100 }
+                    .sorted { Shelves.classicScore($0) > Shelves.classicScore($1) }
             },
         ]
         return [new, trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie"), bestOfYear("Movie", thisYear)].compactMap { $0 }
@@ -339,7 +345,12 @@ final class Shelves: @unchecked Sendable {
         let ranked = order
             .compactMap { k -> (String, BaseItem)? in best[k].map { (k, $0) } }
             .filter { fresh($0.1, s) && Quality.passes($0.1) && (asian || Quality.isLatin($0.1) || Quality.asianPath($0.1)) }
-            .sorted { weight[$0.0]! + 0.35 * Quality.score($0.1) > weight[$1.0]! + 0.35 * Quality.score($1.1) }
+            .map { pair -> (String, BaseItem, Double) in
+                let w: Double = weight[pair.0] ?? 0
+                return (pair.0, pair.1, w + 0.35 * Quality.score(pair.1))
+            }
+            .sorted { $0.2 > $1.2 }
+            .map { ($0.0, $0.1) }
         for (k, i) in ranked {
             let names = (from[k] ?? [:]).sorted { $0.value > $1.value }.compactMap { s.names[$0.key] }.prefix(2)
             reasons.putIfAbsent(i.id, names.isEmpty ? "اخترته لك" : "يشبه " + names.joined(separator: " و "))
