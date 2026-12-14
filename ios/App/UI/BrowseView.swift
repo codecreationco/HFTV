@@ -27,10 +27,10 @@ final class BrowseModel: ObservableObject {
         async let n = try? Emby.shared.nextUp(limit: 20)
         await Versions.shared.sync()
         // Progress Emby copied over from the other language copy of a title is not the user's.
-        let started = await Versions.shared.filterMine(await r ?? [])
-        let next = await Versions.shared.filterMine(await n ?? [])
+        let started = await r ?? []
+        let next = await n ?? []
         let series = Set(started.compactMap(\.seriesId))
-        resume = Library.dedupe(started + next.filter { !series.contains($0.seriesId ?? "") })
+        resume = Library.dedupe(await Versions.shared.filterMine(started + next.filter { !series.contains($0.seriesId ?? "") }))
     }
 
     func load(_ spec: ShelfSpec) async {

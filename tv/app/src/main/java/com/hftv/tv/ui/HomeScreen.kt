@@ -179,7 +179,11 @@ fun HomeScreen(page: Page = Page.Home) {
         derivedStateOf {
             // Resume entries that are also "next up" only show once.
             val resumeKeys = st.resume.map(Library::dedupeKey).toSet()
-            val nextUp = st.nextUp.filter { Library.dedupeKey(it) !in resumeKeys }
+            // The other language copy of something in "continue watching" doesn't show either.
+            val resumeTitles = st.resume.mapNotNull(app.versions::keyOf).toSet()
+            val nextUp = st.nextUp.filter {
+                Library.dedupeKey(it) !in resumeKeys && app.versions.keyOf(it)?.let { k -> k in resumeTitles } != true
+            }
             // Rows keep their place even while loading, so nothing jumps when a row above arrives.
             // A title at the front of one row moves behind fresh titles in the rows below it.
             val front = HashSet<String>()

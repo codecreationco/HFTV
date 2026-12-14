@@ -68,10 +68,18 @@ final class Versions: ObservableObject {
         for id in missing where seriesKeys[id] == nil { seriesKeys[id] = .some(nil) }
     }
 
-    /** Drops entries whose progress belongs to the other copy of the title. */
+    /**
+     Drops entries whose progress belongs to the other copy of the title. When no copy has been
+     chosen yet, only the first entry per title stays (Emby lists the one played last first).
+     */
     func filterMine(_ items: [BaseItem]) async -> [BaseItem] {
         await learn(items)
-        return items.filter { !isOtherCopy($0) }
+        var seen = Set<String>()
+        return items.filter { i in
+            if isOtherCopy(i) { return false }
+            guard let k = keyOf(i) else { return true }
+            return seen.insert(k).inserted
+        }
     }
 
     /** Called when playback starts: from now on this copy is the one the user watches. */

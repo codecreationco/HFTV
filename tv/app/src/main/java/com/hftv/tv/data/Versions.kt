@@ -70,10 +70,14 @@ class Versions(context: Context, private val emby: EmbyClient) {
         return seriesKeys[seriesId]
     }
 
-    /** Drops entries whose progress belongs to the other copy of the title. */
+    /**
+     * Drops entries whose progress belongs to the other copy of the title. When no copy has been
+     * chosen yet, only the first entry per title stays (Emby lists the one played last first).
+     */
     suspend fun filterMine(items: List<BaseItem>): List<BaseItem> {
         learn(items)
-        return items.filterNot(::isOtherCopy)
+        val seen = HashSet<String>()
+        return items.filterNot(::isOtherCopy).filter { i -> keyOf(i)?.let(seen::add) ?: true }
     }
 
     /** Called when playback starts: from now on this copy is the one the user watches. */
