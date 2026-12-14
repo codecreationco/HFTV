@@ -13,7 +13,11 @@ struct Taste: Codable {
     var rows: [TasteRow]?
     var because: [String]?
 
-    var allSeen: Set<String> { Set((love ?? []) + (like ?? []) + (faded ?? []) + (drop ?? []) + (want ?? [])) }
+    var allSeen: Set<String> {
+        var s = Set<String>()
+        for list in [love, like, faded, drop, want] { s.formUnion(list ?? []) }
+        return s
+    }
 }
 
 struct TasteRow: Codable {
