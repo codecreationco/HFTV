@@ -13,6 +13,7 @@ struct UserData: Codable, Hashable {
     var played: Bool?
     var playedPercentage: Double?
     var unplayedItemCount: Int?
+    var lastPlayedDate: String?
 }
 
 struct MediaStream: Codable, Hashable {

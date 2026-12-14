@@ -72,12 +72,23 @@ struct Personal {
     var waiting: [Waiting]
 }
 
+/** A title marked by the user: its series or movie id, and its TMDB/IMDB key so every copy matches. */
+struct Mark: Codable, Hashable {
+    var id: String
+    var key: String?
+    var at: Int64?
+}
+
 @MainActor
 final class UserLists: ObservableObject {
     static let shared = UserLists()
 
     @Published private(set) var mine: [String: Mine] = [:]
     @Published private(set) var waiting: [String: Waiting] = [:]
+    /** Kept out of every row and list; only search still finds them. Shared with the TV. */
+    @Published private(set) var hidden: [String: Mark] = [:]
+    /** Taken off "continue watching" until played again. Shared with the TV. */
+    @Published private(set) var dismissed: [String: Mark] = [:]
     @Published private(set) var loaded = false
     private var custom: [String: Any] = [:]
 
@@ -89,6 +100,8 @@ final class UserLists: ObservableObject {
         custom = doc["CustomPrefs"] as? [String: Any] ?? [:]
         mine = Dictionary(decode([Mine].self, "mylist")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         waiting = Dictionary(decode([Waiting].self, "waiting")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
+        hidden = Dictionary(decode([Mark].self, "hidden")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
+        dismissed = Dictionary(decode([Mark].self, "dismissed")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         loaded = true
     }
 
@@ -134,13 +147,79 @@ final class UserLists: ObservableObject {
 
     static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
-    /** Writes both lists back; every other key in the record is kept. The last device to save a list wins. */
+    // ---------------------------------------------------------------- hidden and taken off "continue watching"
+
+    private static func find(_ m: [String: Mark], _ id: String, _ key: String?) -> Mark? {
+        if let x = m[id] { return x }
+        guard let key else { return nil }
+        return m.values.first { $0.key == key }
+    }
+
+    private static func drop(_ m: inout [String: Mark], _ id: String, _ key: String?) -> Bool {
+        let gone = Array(m.filter { $0.key == id || (key != nil && $0.value.key == key) }.keys)
+        for k in gone { m[k] = nil }
+        return !gone.isEmpty
+    }
+
+    func isHidden(_ id: String, _ key: String?) -> Bool { Self.find(hidden, id, key) != nil }
+
+    /** Hidden by the user: kept out of every row and list (search still finds it). */
+    func isHidden(_ i: BaseItem) -> Bool {
+        let v = Versions.shared
+        return isHidden(v.ownerId(i), v.keyOf(i))
+    }
+
+    func setHidden(_ i: BaseItem, _ hide: Bool) async {
+        let v = Versions.shared
+        let id = v.ownerId(i), key = v.keyOf(i)
+        if hide { hidden[id] = Mark(id: id, key: key, at: Self.now) } else { _ = Self.drop(&hidden, id, key) }
+        await save()
+    }
+
+    private static let iso: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static func millis(_ s: String?) -> Int64 {
+        guard let s else { return 0 }
+        // Emby writes seven fractional digits; the formatter wants at most three.
+        let trimmed = s.replacingOccurrences(of: "(\\.\\d{3})\\d+", with: "$1", options: .regularExpression)
+        let d = iso.date(from: trimmed) ?? ISO8601DateFormatter().date(from: s)
+        return d.map { Int64($0.timeIntervalSince1970 * 1000) } ?? 0
+    }
+
+    /** Taken off "continue watching" and not played since. */
+    func isDismissed(_ i: BaseItem) -> Bool {
+        let v = Versions.shared
+        guard let m = Self.find(dismissed, v.ownerId(i), v.keyOf(i)) else { return false }
+        return Self.millis(i.userData?.lastPlayedDate) <= (m.at ?? 0)
+    }
+
+    func dismiss(_ i: BaseItem) async {
+        let v = Versions.shared
+        let id = v.ownerId(i)
+        dismissed[id] = Mark(id: id, key: v.keyOf(i), at: Self.now)
+        // Only the newest few hundred matter.
+        for m in dismissed.values.sorted(by: { ($0.at ?? 0) > ($1.at ?? 0) }).dropFirst(300) { dismissed[m.id] = nil }
+        await save()
+    }
+
+    /** Playing a title puts it back in "continue watching". */
+    func undismiss(_ id: String, _ key: String?) async {
+        if Self.drop(&dismissed, id, key) { await save() }
+    }
+
+    /** Writes the lists back; every other key in the record is kept. The last device to save a list wins. */
     private func save() async {
         guard var doc = try? await emby.appPrefs() else { return }
         var c = doc["CustomPrefs"] as? [String: Any] ?? [:]
         let enc = JSONEncoder()
         if let d = try? enc.encode(mine.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["mylist"] = String(decoding: d, as: UTF8.self) }
         if let d = try? enc.encode(Array(waiting.values)) { c["waiting"] = String(decoding: d, as: UTF8.self) }
+        if let d = try? enc.encode(hidden.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["hidden"] = String(decoding: d, as: UTF8.self) }
+        if let d = try? enc.encode(dismissed.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["dismissed"] = String(decoding: d, as: UTF8.self) }
         doc["Id"] = "hftv"
         doc["Client"] = "hftv"
         doc["CustomPrefs"] = c

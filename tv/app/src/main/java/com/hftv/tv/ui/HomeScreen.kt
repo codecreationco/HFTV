@@ -178,20 +178,23 @@ fun HomeScreen(page: Page = Page.Home) {
     val rows by remember {
         derivedStateOf {
             // Resume entries that are also "next up" only show once.
-            val resumeKeys = st.resume.map(Library::dedupeKey).toSet()
+            // What the user hid or took off "continue watching" stays out.
+            val resume = st.resume.filterNot { it.isHiddenNow() || it.isDismissedNow() }
+            val resumeKeys = resume.map(Library::dedupeKey).toSet()
             // The other language copy of something in "continue watching" doesn't show either.
-            val resumeTitles = st.resume.mapNotNull(app.versions::keyOf).toSet()
+            val resumeTitles = resume.mapNotNull(app.versions::keyOf).toSet()
             val nextUp = st.nextUp.filter {
-                Library.dedupeKey(it) !in resumeKeys && app.versions.keyOf(it)?.let { k -> k in resumeTitles } != true
+                !it.isHiddenNow() && !it.isDismissedNow() &&
+                    Library.dedupeKey(it) !in resumeKeys && app.versions.keyOf(it)?.let { k -> k in resumeTitles } != true
             }
             // Rows keep their place even while loading, so nothing jumps when a row above arrives.
             // A title at the front of one row moves behind fresh titles in the rows below it.
             val front = HashSet<String>()
             buildList {
-                if (st.resume.isNotEmpty()) add(HomeRow("resume", "أكمل المشاهدة", st.resume, landscape = true))
+                if (resume.isNotEmpty()) add(HomeRow("resume", "أكمل المشاهدة", resume, landscape = true))
                 if (nextUp.isNotEmpty()) add(HomeRow("next", "الحلقة التالية", nextUp, landscape = true))
                 for (spec in st.specs) {
-                    val ranked = st.shelves[spec.key] ?: break
+                    val ranked = (st.shelves[spec.key] ?: break).filterNot { it.isHiddenNow() }
                     if (ranked.isEmpty()) continue
                     val (again, fresh) = ranked.partition { Library.dedupeKey(it) in front }
                     val shown = (fresh + again).take(ROW_SIZE)
@@ -356,6 +359,8 @@ fun PlayGlyph(color: Color = androidx.tv.material3.LocalContentColor.current) {
 private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListState, nav: Navigator) {
     val defaultSpec = LocalBringIntoViewSpec.current
     val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf<Pair<BaseItem, Boolean>?>(null) }
+    menu?.let { (item, inResume) -> ItemMenu(item, inResume) { menu = null } }
     // The column never scrolls by itself when focus moves; it slides the focused row (title included)
     // to the top of the rows area, so moving down always shows, and rows above slide out of view.
     val still = remember {
@@ -395,12 +400,12 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                                     // Continue watching: one press plays from where it stopped.
                                     ThumbCard(
                                         item, key, { nav.push(Screen.Player(item.Id)) },
-                                        width = 186.dp, onLongClick = { openItem(nav, item) }, onFocus = focus,
+                                        width = 186.dp, onLongClick = { menu = item to true }, onFocus = focus,
                                     )
                                 } else {
                                     PosterCard(
                                         item, key, { openOrContinue(nav, item, st.nextUp, scope) },
-                                        width = 90.dp, onLongClick = { openItem(nav, item) }, onFocus = focus, meta = true,
+                                        width = 90.dp, onLongClick = { menu = item to false }, onFocus = focus, meta = true,
                                     )
                                 }
                             }

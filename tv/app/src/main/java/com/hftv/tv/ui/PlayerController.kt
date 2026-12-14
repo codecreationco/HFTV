@@ -199,6 +199,8 @@ class PlayerController(
             val mine = c.hd ?: owner
             val borrowed = versions.isOtherCopy(key, mine.Id) && (c.uhd == null || versions.isOtherCopy(key, c.uhd.Id))
             if (key != null) appScope.launch { versions.choose(key, mine.Id) }
+            // Playing a title puts it back in "continue watching".
+            appScope.launch { HftvApp.instance.lists.undismiss(owner.Id, key) }
             val played = item.UserData?.Played == true && !borrowed
             val ownTicks = item.UserData?.PlaybackPositionTicks ?: 0L
             val resumeTicks = when {

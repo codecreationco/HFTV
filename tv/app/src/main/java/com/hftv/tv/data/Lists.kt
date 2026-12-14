@@ -14,6 +14,8 @@ import kotlinx.serialization.json.contentOrNull
  * iPhone share them:
  *  - "mylist": titles the user wants to watch, newest first.
  *  - "waiting": series the user has caught up on, with how far they got, to flag new seasons.
+ *  - "hidden": titles kept out of every row and list; only search still finds them.
+ *  - "dismissed": titles taken off "continue watching" until the user plays them again.
  * Also reads the personal data the iPhone and TV share from the same record (taste, marvel, tmdb).
  */
 class Lists(private val emby: EmbyClient) {
@@ -31,15 +33,22 @@ class Lists(private val emby: EmbyClient) {
         val at: Long = 0,
     )
 
+    /** A title marked by the user: its series or movie id, and its TMDB/IMDB key so every copy matches. */
+    @Serializable
+    data class Mark(val id: String, val key: String? = null, val at: Long = 0)
+
     private val lock = Mutex()
     private var prefs: JsonObject? = null
 
     /** Compose state, so buttons and rows update as soon as something changes. */
     val mine = mutableStateMapOf<String, Mine>()
     val waiting = mutableStateMapOf<String, Waiting>()
+    val hidden = mutableStateMapOf<String, Mark>()
+    val dismissed = mutableStateMapOf<String, Mark>()
 
     private val mineSer = ListSerializer(Mine.serializer())
     private val waitSer = ListSerializer(Waiting.serializer())
+    private val markSer = ListSerializer(Mark.serializer())
 
     /** Reads the record once per launch (again when [force]). */
     suspend fun load(force: Boolean = false) = lock.withLock {
@@ -52,6 +61,45 @@ class Lists(private val emby: EmbyClient) {
         waiting.clear()
         string(custom, "waiting")?.let { raw -> runCatching { emby.json.decodeFromString(waitSer, raw) }.getOrNull() }
             ?.forEach { waiting[it.id] = it }
+        hidden.clear()
+        string(custom, "hidden")?.let { raw -> runCatching { emby.json.decodeFromString(markSer, raw) }.getOrNull() }
+            ?.forEach { hidden[it.id] = it }
+        dismissed.clear()
+        string(custom, "dismissed")?.let { raw -> runCatching { emby.json.decodeFromString(markSer, raw) }.getOrNull() }
+            ?.forEach { dismissed[it.id] = it }
+    }
+
+    private fun MutableMap<String, Mark>.find(id: String, key: String?): Mark? =
+        this[id] ?: key?.let { k -> values.firstOrNull { it.key == k } }
+
+    private fun MutableMap<String, Mark>.drop(id: String, key: String?): Boolean {
+        val gone = keys.filter { it == id || (key != null && this[it]?.key == key) }
+        gone.forEach { remove(it) }
+        return gone.isNotEmpty()
+    }
+
+    /** Hidden titles stay out of every row and list; search still finds them. */
+    fun isHidden(id: String, key: String?): Boolean = hidden.find(id, key) != null
+
+    suspend fun setHidden(id: String, key: String?, hide: Boolean) {
+        if (hide) hidden[id] = Mark(id, key, System.currentTimeMillis()) else hidden.drop(id, key)
+        save()
+    }
+
+    /** Taken off "continue watching", unless it was played again after that. */
+    fun isDismissed(id: String, key: String?, lastPlayed: Long): Boolean =
+        dismissed.find(id, key)?.let { lastPlayed <= it.at } ?: false
+
+    suspend fun dismiss(id: String, key: String?) {
+        dismissed[id] = Mark(id, key, System.currentTimeMillis())
+        // Only the newest few hundred matter; older ones have long been played again or forgotten.
+        dismissed.values.sortedByDescending { it.at }.drop(300).forEach { dismissed.remove(it.id) }
+        save()
+    }
+
+    /** Playing a title puts it back in "continue watching". */
+    suspend fun undismiss(id: String, key: String?) {
+        if (dismissed.drop(id, key)) save()
     }
 
     /** A shared value from the record, e.g. "taste", "marvel" or "tmdb"; null until [load] ran or when missing. */
@@ -69,13 +117,15 @@ class Lists(private val emby: EmbyClient) {
         save()
     }
 
-    /** Writes both lists back; every other key in the record is kept. The last device to save a list wins. */
+    /** Writes the lists back; every other key in the record is kept. The last device to save a list wins. */
     private suspend fun save() = lock.withLock {
         runCatching {
             val doc = emby.appPrefs()
             val custom = (doc["CustomPrefs"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
             custom["mylist"] = JsonPrimitive(emby.json.encodeToString(mineSer, mine.values.sortedByDescending { it.at }))
             custom["waiting"] = JsonPrimitive(emby.json.encodeToString(waitSer, waiting.values.toList()))
+            custom["hidden"] = JsonPrimitive(emby.json.encodeToString(markSer, hidden.values.sortedByDescending { it.at }))
+            custom["dismissed"] = JsonPrimitive(emby.json.encodeToString(markSer, dismissed.values.sortedByDescending { it.at }))
             val out = doc.toMutableMap()
             out["Id"] = JsonPrimitive("hftv")
             out["Client"] = JsonPrimitive("hftv")

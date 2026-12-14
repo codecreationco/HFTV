@@ -14,10 +14,10 @@ struct MyListView: View {
             VStack(alignment: .leading, spacing: 26) {
                 if !news.isEmpty {
                     section("نزل جديد") {
-                        ForEach(waitingItems.filter { news[$0.id] != nil }) { PosterCard(item: $0, badge: news[$0.id]?.label) }
+                        ForEach(waitingItems.filter { news[$0.id] != nil && !lists.isHidden($0) }) { PosterCard(item: $0, badge: news[$0.id]?.label) }
                     }
                 }
-                let quiet = waitingItems.filter { news[$0.id] == nil }
+                let quiet = waitingItems.filter { news[$0.id] == nil && !lists.isHidden($0) }
                 if !quiet.isEmpty {
                     section("ناطر الجديد") {
                         ForEach(quiet) { PosterCard(item: $0) }
@@ -30,7 +30,7 @@ struct MyListView: View {
                             .font(.plex(13)).foregroundStyle(Theme.dim).padding(.horizontal, 16)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 18) {
-                        ForEach(mine) { PosterCard(item: $0, width: 104) }
+                        ForEach(mine.filter { !lists.isHidden($0) }) { PosterCard(item: $0, width: 104) }
                     }
                     .padding(.horizontal, 16)
                 }

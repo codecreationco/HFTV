@@ -92,6 +92,8 @@ final class PlayerModel: NSObject, ObservableObject {
             let borrowed = versions.isOtherCopy(key: key, ownerId: mine.id)
                 && (uhd == nil || versions.isOtherCopy(key: key, ownerId: uhd!.id))
             if let key { Task { await versions.choose(key, ownerId: mine.id) } }
+            // Playing a title puts it back in "continue watching".
+            Task { await UserLists.shared.undismiss(owner.id, key) }
             let resume = borrowed ? 0 : (item.positionTicks > 0 ? item.positionTicks : asked.positionTicks)
             let ticks = req.startTicks ?? ((item.played && !borrowed) ? 0 : resume)
             reducedKey = "reduced:" + (key ?? owner.id)

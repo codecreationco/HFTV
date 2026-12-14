@@ -61,9 +61,10 @@ func openOrContinue(_ item: BaseItem, nav: Nav, router: PlayerRouter) {
     nav.push(item)
 }
 
-/** Long press on any title: open its page, or add it to / take it off the list. */
+/** Long press on any title: open its page, add it to / take it off the list, hide it, or take it off "continue watching". */
 struct TitleMenu: View {
     let item: BaseItem
+    var inResume = false
     @EnvironmentObject var nav: Nav
     @EnvironmentObject var lists: UserLists
 
@@ -75,6 +76,14 @@ struct TitleMenu: View {
         } label: {
             if lists.inMine(target) { Label("شيله من قائمتي", systemImage: "bookmark.slash") }
             else { Label("أضفه لقائمتي", systemImage: "bookmark") }
+        }
+        if inResume {
+            Button { Task { await lists.dismiss(item) } } label: { Label("إزالة من أكمل المشاهدة", systemImage: "xmark.circle") }
+        }
+        let hidden = lists.isHidden(item)
+        Button { Task { await lists.setHidden(item, !hidden) } } label: {
+            if hidden { Label("إظهار بالقوائم", systemImage: "eye") }
+            else { Label("إخفاء من القوائم", systemImage: "eye.slash") }
         }
     }
 }
@@ -140,7 +149,7 @@ struct ThumbCard: View {
             .frame(width: width, alignment: .leading)
         }
         .buttonStyle(.plain)
-        .contextMenu { TitleMenu(item: item) }
+        .contextMenu { TitleMenu(item: item, inResume: true) }
     }
 }
 

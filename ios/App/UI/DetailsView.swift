@@ -80,7 +80,7 @@ struct DetailsView: View {
                         RowHeader(title: "يشبهه")
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(model.similar) { PosterCard(item: $0, width: 104) }
+                                ForEach(model.similar.filter { !UserLists.shared.isHidden($0) }) { PosterCard(item: $0, width: 104) }
                             }
                             .padding(.horizontal, 16)
                         }

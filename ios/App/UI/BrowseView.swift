@@ -65,12 +65,13 @@ struct BrowseView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 26) {
-                if page == .home && !model.resume.isEmpty {
+                let resume = model.resume.filter { !lists.isHidden($0) && !lists.isDismissed($0) }
+                if page == .home && !resume.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         RowHeader(title: "أكمل المشاهدة")
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 12) {
-                                ForEach(model.resume) { ThumbCard(item: $0) }
+                                ForEach(resume) { ThumbCard(item: $0) }
                             }
                             .padding(.horizontal, 16)
                         }
@@ -94,9 +95,11 @@ struct BrowseView: View {
 struct ShelfRow: View {
     let spec: ShelfSpec
     @ObservedObject var model: BrowseModel
+    @EnvironmentObject var lists: UserLists
 
     var body: some View {
-        let items = model.rows[spec.key]
+        // Titles the user hid stay out of every row; only search finds them.
+        let items = model.rows[spec.key]?.filter { !lists.isHidden($0) }
         Group {
             if let items, items.isEmpty {
                 EmptyView()
@@ -134,12 +137,13 @@ struct ShelfRow: View {
 struct GridView: View {
     let link: MoreLink
     @State private var items: [BaseItem]?
+    @EnvironmentObject var lists: UserLists
 
     var body: some View {
         ScrollView {
             if let items {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 18) {
-                    ForEach(items) { PosterCard(item: $0, width: 104) }
+                    ForEach(items.filter { !lists.isHidden($0) }) { PosterCard(item: $0, width: 104) }
                 }
                 .padding(16)
             } else {

@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -59,6 +60,8 @@ fun LibraryScreen(screen: Screen.Library) {
     val entry = LocalEntry.current
     val emby = HftvApp.instance.emby
     val st = rememberInEntry("lib") { LibraryState() }
+    var menu by remember { mutableStateOf<BaseItem?>(null) }
+    menu?.let { ItemMenu(it, inResume = false) { menu = null } }
     val grid = rememberInEntry("grid") { LazyGridState() }
     val types = when (screen.collectionType) {
         "movies" -> "Movie"
@@ -131,8 +134,9 @@ fun LibraryScreen(screen: Screen.Library) {
         st.error?.let { err ->
             item(key = "error", span = { GridItemSpan(maxLineSpan) }) { Text(err, color = MaterialTheme.colorScheme.error) }
         }
-        itemsIndexed(st.items, key = { _, it -> it.Id }) { _, item ->
-            PosterCard(item, "lib:${item.Id}", { openItem(nav, item) }, width = null, meta = true)
+        // Titles the user hid stay out here too; only search finds them.
+        itemsIndexed(st.items.filterNot { it.isHiddenNow() }, key = { _, it -> it.Id }) { _, item ->
+            PosterCard(item, "lib:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { menu = item })
         }
     }
 }
