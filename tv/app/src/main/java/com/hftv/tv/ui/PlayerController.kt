@@ -17,8 +17,10 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.hftv.tv.HftvApp
 import com.hftv.tv.data.BaseItem
@@ -51,6 +53,11 @@ val ReducedLevels = listOf(
     Reduced(720, 4_000_000, "720p · 4 ميغا"),
     Reduced(480, 1_500_000, "480p · 1.5 ميغا"),
 )
+
+val Speeds = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 2.25f, 2.5f)
+
+/** 1.5 → "1.5×", 2.0 → "2×" */
+fun speedLabel(v: Float) = v.toString().removeSuffix(".0") + "×"
 
 /** One audio or subtitle choice in the player's menus. group = null means "off". */
 class TrackChoice(val label: String, val group: Tracks.Group?, val index: Int, val selected: Boolean)
@@ -122,8 +129,18 @@ class PlayerController(
     var subtitleSize by mutableStateOf(prefs.getInt("subSize", 1))
         private set
 
+    /** Subtitles show this much later (negative: earlier), in ms; kept on this box per file and subtitle. */
+    var subtitleDelay by mutableStateOf(0L)
+        private set
+
+    /** Back to 1 every time a title is opened; stays from one episode to the next. */
+    var speed by mutableStateOf(1f)
+        private set
+
+    private val renderers = PlayerRenderers(context).apply { setEnableDecoderFallback(true) }
+
     val player: ExoPlayer = ExoPlayer.Builder(context)
-        .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        .setRenderersFactory(renderers)
         .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(emby.http)))
         .build()
         .apply {
@@ -148,7 +165,19 @@ class PlayerController(
                 }
                 show(next)
                 report("", 0)
+                loadSubtitleDelay()
                 scope.launch { queueNext(next.item) }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                loadSubtitleDelay()
+                // The box cannot decode this sound itself: the server converts it.
+                if (renderers.decodeAudio && tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO)) {
+                    val m = current ?: return
+                    if (!m.transcoding && triedFallback.add(m.item.Id)) {
+                        convertAudio(m) { error = "تعذّر تغيير السرعة:\n${it.message}" }
+                    }
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -158,28 +187,66 @@ class PlayerController(
             override fun onPlayerError(e: PlaybackException) {
                 val m = current
                 if (m != null && !m.transcoding && triedFallback.add(m.item.Id)) {
-                    val pos = player.currentPosition
-                    val index = player.currentMediaItemIndex
-                    scope.launch {
-                        try {
-                            val mi = buildMediaItem(m.item, pos * TICKS_PER_MS, transcode = true, isPlayback = true)
-                            current = metas[m.item.Id]
-                            player.replaceMediaItem(index, mi)
-                            player.seekTo(index, pos)
-                            player.prepare()
-                            player.play()
-                            report("", pos)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (ex: Exception) {
-                            error = "تعذّر التشغيل:\n${e.errorCodeName}\n${ex.message}"
-                        }
-                    }
+                    convertAudio(m) { error = "تعذّر التشغيل:\n${e.errorCodeName}\n${it.message}" }
                 } else {
                     error = "تعذّر التشغيل:\n${e.errorCodeName}\n${e.cause?.message ?: e.message ?: ""}"
                 }
             }
         })
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, config: AudioSink.AudioTrackConfig) {
+                encodedAudio = !Util.isEncodingLinearPcm(config.encoding)
+                matchAudioToSpeed()
+            }
+        })
+        nextSpeed?.let(::chooseSpeed)
+        nextSpeed = null
+    }
+
+    /** Same picture from the same second, with the sound converted by the server. */
+    private fun convertAudio(m: Meta, failed: (Exception) -> Unit) {
+        val pos = player.currentPosition
+        val index = player.currentMediaItemIndex
+        scope.launch {
+            try {
+                val mi = buildMediaItem(m.item, pos * TICKS_PER_MS, transcode = true, isPlayback = true)
+                current = metas[m.item.Id]
+                player.replaceMediaItem(index, mi)
+                player.seekTo(index, pos)
+                player.prepare()
+                player.play()
+                report("", pos)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed(e)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- speed
+
+    /** The sound is going to the TV still encoded. */
+    private var encodedAudio = false
+
+    fun chooseSpeed(v: Float) {
+        speed = v
+        player.setPlaybackSpeed(v)
+        matchAudioToSpeed()
+    }
+
+    /** The user moves to another episode by hand: the new player starts at this speed too. */
+    fun carrySpeed() { nextSpeed = speed }
+
+    /** Encoded sound only plays at normal speed, so it is decoded for the others; back to 1 gives it back to the TV. */
+    private fun matchAudioToSpeed() {
+        val decode = speed != 1f
+        if (decode == renderers.decodeAudio || (decode && !encodedAudio)) return
+        renderers.decodeAudio = decode
+        if (current?.transcoding == true || player.playbackState == Player.STATE_IDLE) return
+        // Opens the same file again at the same second, so the sound is set up anew.
+        player.stop()
+        player.prepare()
     }
 
     suspend fun start(itemId: String, startTicks: Long?) {
@@ -464,6 +531,28 @@ class PlayerController(
         prefs.edit().putInt("subSize", subtitleSize).apply()
     }
 
+    private fun delayKey(): String? {
+        val id = current?.item?.Id ?: return null
+        val g = player.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected } ?: return null
+        val f = (0 until g.length).firstOrNull(g::isTrackSelected)?.let(g::getTrackFormat) ?: return null
+        return "subDelay:$id:${f.language}:${f.label}"
+    }
+
+    val hasSubtitle: Boolean get() = delayKey() != null
+
+    private fun loadSubtitleDelay() = applyDelay(delayKey()?.let { prefs.getLong(it, 0) } ?: 0)
+
+    fun changeSubtitleDelay(ms: Long) {
+        val k = delayKey() ?: return
+        applyDelay(ms.coerceIn(-300_000, 300_000))
+        prefs.edit().apply { if (subtitleDelay == 0L) remove(k) else putLong(k, subtitleDelay) }.apply()
+    }
+
+    private fun applyDelay(ms: Long) {
+        subtitleDelay = ms
+        renderers.subtitleDelayUs = ms * 1000
+    }
+
     // ---------------------------------------------------------------- reporting
 
     private fun startProgressLoop() {
@@ -508,6 +597,8 @@ class PlayerController(
     }
 
     companion object {
+        private var nextSpeed: Float? = null
+
         fun displayTitle(item: BaseItem): String =
             if (item.Type == "Episode") "${item.SeriesName ?: ""}  ·  ${item.episodeLabel}  ${item.Name}" else item.Name
 

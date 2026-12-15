@@ -76,9 +76,20 @@ import kotlinx.coroutines.launch
 /** What the remote is driving: nothing on screen, the timeline, the buttons under it, or a menu. */
 private enum class Layer { None, Timeline, Buttons, Menu }
 
-private enum class Action { Prev, Next, Subtitles, Audio, Quality }
+private enum class Action { Prev, Next, Subtitles, Audio, Quality, Speed }
 
-private class MenuRow(val label: String, val checked: Boolean, val keepOpen: Boolean = false, val run: () -> Unit)
+/** [adjust]: what left (-1) and right (+1) do on this row, with how many times the key has repeated while held. */
+private class MenuRow(
+    val label: String, val checked: Boolean, val keepOpen: Boolean = false, val hint: String? = null,
+    val adjust: ((Int, Int) -> Unit)? = null, val run: () -> Unit,
+)
+
+/** 1250 → "+1.25 ث"; the marks keep the sign on the left of the number in Arabic text. */
+private fun delayLabel(ms: Long): String {
+    if (ms == 0L) return "0"
+    val n = (kotlin.math.abs(ms) / 1000.0).toString().removeSuffix(".0")
+    return "\u200E${if (ms > 0) "+" else "−"}$n\u200E ث"
+}
 
 private val SubSizes = floatArrayOf(1.0f, 1.3f, 1.65f)
 private val SubSizeNames = arrayOf("صغير", "عادي", "كبير")
@@ -130,6 +141,11 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
 
     LaunchedEffect(ctrl.subtitleSize, view) {
         view?.subtitleView?.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * SubSizes[ctrl.subtitleSize])
+    }
+
+    // Subtitles move up while the buttons are on screen, so they stay readable.
+    LaunchedEffect(layer == Layer.None, view) {
+        view?.subtitleView?.setBottomPaddingFraction(if (layer == Layer.None) 0.06f else 0.25f)
     }
 
     // Read through a function so the key handler (made once) always sees the current values.
@@ -186,6 +202,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
         add(Action.Subtitles to "الترجمة")
         if (ctrl.audioChoices().size > 1) add(Action.Audio to "الصوت")
         add(Action.Quality to "الجودة · " + (ctrl.reduced?.height?.let { "${it}p" } ?: ctrl.quality))
+        add(Action.Speed to if (ctrl.speed == 1f) "السرعة" else "السرعة · ${speedLabel(ctrl.speed)}")
     }
 
     fun openMenu(title: String, rows: List<MenuRow>) {
@@ -196,18 +213,33 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
     }
 
     fun subtitleMenu() {
-        val rows = ctrl.subtitleChoices().map { c ->
-            MenuRow(c.label, c.selected) { ctrl.select(C.TRACK_TYPE_TEXT, c) }
-        } + MenuRow("حجم الخط: ${SubSizeNames[ctrl.subtitleSize]}", false, keepOpen = true) {
-            ctrl.cycleSubtitleSize()
+        val rows = buildList {
+            if (ctrl.hasSubtitle) add(MenuRow(
+                "توقيت الترجمة: ${delayLabel(ctrl.subtitleDelay)}", false, keepOpen = true,
+                hint = "يمين تأخير  ·  يسار تقديم  ·  OK صفر",
+                // A press moves a quarter of a second; holding moves faster.
+                adjust = { side, held -> ctrl.changeSubtitleDelay(ctrl.subtitleDelay + side * if (held > 12) 1000L else 250L) },
+            ) { ctrl.changeSubtitleDelay(0) })
+            add(MenuRow("حجم الخط: ${SubSizeNames[ctrl.subtitleSize]}", false, keepOpen = true) { ctrl.cycleSubtitleSize() })
+            ctrl.subtitleChoices().forEach { c -> add(MenuRow(c.label, c.selected) { ctrl.select(C.TRACK_TYPE_TEXT, c) }) }
         }
         openMenu("الترجمة", rows)
     }
 
+    /** Another episode picked by hand keeps the speed. */
+    fun goTo(step: Int) {
+        val e = ctrl.neighbour(step) ?: return
+        ctrl.carrySpeed()
+        nav.replace(Screen.Player(e.Id))
+    }
+
     fun act(a: Action) {
         when (a) {
-            Action.Prev -> ctrl.neighbour(-1)?.let { nav.replace(Screen.Player(it.Id)) }
-            Action.Next -> ctrl.neighbour(1)?.let { nav.replace(Screen.Player(it.Id)) }
+            Action.Prev -> goTo(-1)
+            Action.Next -> goTo(1)
+            Action.Speed -> openMenu("السرعة", Speeds.map { v ->
+                MenuRow(if (v == 1f) "عادي" else speedLabel(v), ctrl.speed == v) { if (ctrl.speed != v) ctrl.chooseSpeed(v) }
+            })
             Action.Subtitles -> subtitleMenu()
             Action.Audio -> openMenu("الصوت", ctrl.audioChoices().map { c ->
                 MenuRow(c.label, c.selected) { ctrl.select(C.TRACK_TYPE_AUDIO, c) }
@@ -283,7 +315,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
                     return@handler true
                 }
                 KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                    if (down) ctrl.neighbour(1)?.let { nav.replace(Screen.Player(it.Id)) }
+                    if (down) goTo(1)
                     return@handler true
                 }
             }
@@ -346,11 +378,18 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
                 Layer.Menu -> when {
                     code == KeyEvent.KEYCODE_DPAD_UP -> if (down) menuAt = (menuAt - 1).coerceAtLeast(0)
                     code == KeyEvent.KEYCODE_DPAD_DOWN -> if (down) menuAt = (menuAt + 1).coerceAtMost(menuRows.size - 1)
+                    menuRows.getOrNull(menuAt)?.adjust != null &&
+                        (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) -> if (down) {
+                        val at = menuAt
+                        menuRows[at].adjust?.invoke(if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1, ev.repeatCount)
+                        subtitleMenu()
+                        menuAt = at
+                    }
                     ok -> if (up) {
                         val row = menuRows.getOrNull(menuAt)
                         row?.run?.invoke()
                         if (row?.keepOpen == true) {
-                            // Only the size row stays open; show its new value.
+                            // The timing and size rows stay open; show their new value.
                             val at = menuAt
                             subtitleMenu()
                             menuAt = at
@@ -462,11 +501,14 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
                         Box(Modifier.width(18.dp)) {
                             if (row.checked) Box(Modifier.size(6.dp).background(if (on) OnInk else Ink, CircleShape))
                         }
-                        Text(
-                            row.label, fontSize = 13.sp, color = if (on) OnInk else Ink,
-                            fontWeight = if (row.checked) FontWeight.Medium else FontWeight.Normal,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
+                        Column {
+                            Text(
+                                row.label, fontSize = 13.sp, color = if (on) OnInk else Ink,
+                                fontWeight = if (row.checked) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (on && row.hint != null) Text(row.hint, fontSize = 10.5.sp, color = OnInk.copy(alpha = 0.65f), maxLines = 1)
+                        }
                     }
                 }
                 }

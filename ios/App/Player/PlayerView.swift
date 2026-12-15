@@ -38,6 +38,19 @@ struct AirPlayButton: UIViewRepresentable {
     func updateUIView(_ v: AVRoutePickerView, context: Context) {}
 }
 
+enum PlayerPanel {
+    case subtitles, audio, quality, speed
+
+    var title: String {
+        switch self {
+        case .subtitles: return "الترجمة"
+        case .audio: return "الصوت"
+        case .quality: return "الجودة"
+        case .speed: return "السرعة"
+        }
+    }
+}
+
 struct PlayerView: View {
     let request: PlayRequest
     @StateObject private var model = PlayerModel()
@@ -47,6 +60,7 @@ struct PlayerView: View {
     @State private var scrubbing: Double?
     @State private var flash: (side: Int, id: UUID)?
     @State private var fill = false
+    @State private var panel: PlayerPanel?
 
     var body: some View {
         ZStack {
@@ -57,8 +71,9 @@ struct PlayerView: View {
                 .clipped()
             gestures
             subtitles
-            if controls { overlay.transition(.opacity) }
-            cards
+            if controls && panel == nil { overlay.transition(.opacity) }
+            if panel == nil { cards }
+            if let p = panel { panelView(p).transition(.move(edge: .leading).combined(with: .opacity)) }
             if model.buffering && model.error == nil { ProgressView().tint(.white).scaleEffect(1.3).allowsHitTesting(false) }
             if let e = model.error { errorView(e) }
         }
@@ -130,7 +145,7 @@ struct PlayerView: View {
         hideTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             if Task.isCancelled { return }
-            if model.playing && scrubbing == nil { withAnimation(.easeOut(duration: 0.3)) { controls = false } }
+            if model.playing && scrubbing == nil && panel == nil { withAnimation(.easeOut(duration: 0.3)) { controls = false } }
         }
     }
 
@@ -151,8 +166,11 @@ struct PlayerView: View {
                     .environment(\.layoutDirection, .rightToLeft)
             }
         }
-        .padding(.bottom, controls ? 96 : 22)
-        .padding(.horizontal, 60)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, controls && panel == nil ? 96 : 22)
+        // Beside the open panel, so a change of timing or size shows right away.
+        .padding(.leading, panel == nil ? 60 : Self.panelWidth + 16)
+        .padding(.trailing, panel == nil ? 60 : 16)
         .allowsHitTesting(false)
         .animation(.easeOut(duration: 0.2), value: controls)
     }
@@ -219,57 +237,168 @@ struct PlayerView: View {
                     barButton("الحلقة الجاية", "forward.end.fill") { Task { await model.playNext() } }
                 }
                 Spacer()
-                subtitlesMenu
-                audioMenu
-                qualityMenu
+                barButton("الترجمة", "captions.bubble") { openPanel(.subtitles) }
+                barButton("الصوت", "speaker.wave.2") { openPanel(.audio) }
+                barButton("الجودة", "dial.medium") { openPanel(.quality) }
+                barButton(model.speed == 1 ? "السرعة" : speedLabel(model.speed), "speedometer") { openPanel(.speed) }
             }
             .environment(\.layoutDirection, .rightToLeft)
         }
     }
 
-    private var subtitlesMenu: some View {
-        Menu {
-            Section("الترجمة") {
-                Button { model.chooseSubtitle(nil); bump() } label: { check("بدون ترجمة", model.subtitleIndex == nil) }
-                ForEach(model.subtitleChoices()) { c in
-                    Button { model.chooseSubtitle(c.index); bump() } label: { check(c.label, model.subtitleIndex == c.index) }
+    // ---------------------------------------------------------------- side panel
+
+    /**
+     * The choices open in a panel of our own: a system menu is rebuilt with every tick of the clock,
+     * which throws its scrolling back to the start.
+     */
+    private func panelView(_ p: PlayerPanel) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(p.title).font(.plex(16, .medium)).foregroundStyle(.white)
+                    Spacer()
+                    Button { closePanel() } label: { icon("xmark") }
+                }
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 6)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        switch p {
+                        case .subtitles: subtitleRows
+                        case .audio: audioRows
+                        case .quality: qualityRows
+                        case .speed: speedRows
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.bottom, 14)
                 }
             }
-            Section("حجم الخط") {
-                ForEach(SubSize.all) { s in
-                    Button { model.setSubtitleSize(s.scale) } label: { check(s.name, abs(model.subtitleSize - s.scale) < 0.01) }
-                }
-            }
-        } label: { chip("الترجمة", "captions.bubble") }
+            .environment(\.layoutDirection, .rightToLeft)
+            .frame(width: Self.panelWidth)
+            .frame(maxHeight: .infinity)
+            .background(Theme.surface.opacity(0.96), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.vertical, 12)
+            // A touch anywhere else closes it.
+            Color.clear.contentShape(Rectangle()).onTapGesture { closePanel() }
+        }
     }
 
-    private var audioMenu: some View {
-        Menu {
-            ForEach(model.audioChoices()) { c in
-                Button { model.chooseAudio(c.index); bump() } label: { check(c.label, model.audioIndex == c.index) }
-            }
-        } label: { chip("الصوت", "speaker.wave.2") }
+    private static let panelWidth: CGFloat = 310
+
+    private func openPanel(_ p: PlayerPanel) {
+        hideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.2)) { panel = p }
     }
 
-    private var qualityMenu: some View {
-        Menu {
-            Button { model.chooseReduced(nil); bump() } label: { check("الأصلية · \(model.sourceQuality)", model.reduced == nil) }
-            if model.hasOtherCopy {
-                Button { model.switchCopy(); bump() } label: {
-                    Text(model.usingUHD ? "نسخة 1080p" : "نسخة 4K")
-                }
-            }
-            Section("أخف على النت") {
-                ForEach(reducedLevels, id: \.height) { r in
-                    Button { model.chooseReduced(r); bump() } label: { check(r.label, model.reduced == r) }
-                }
-            }
-        } label: { chip("الجودة", "dial.medium") }
+    private func closePanel() {
+        withAnimation(.easeOut(duration: 0.2)) { panel = nil }
+        bump()
     }
 
-    private func check(_ text: String, _ on: Bool) -> some View {
-        if on { return AnyView(Label(text, systemImage: "checkmark")) }
-        return AnyView(Text(text))
+    @ViewBuilder private var subtitleRows: some View {
+        if model.subtitleIndex != nil {
+            heading("توقيت الترجمة")
+            HStack(spacing: 6) {
+                delayButton("−1", -1)
+                delayButton("−¼", -0.25)
+                Button { model.changeSubtitleDelay(to: 0) } label: {
+                    Text(delayLabel).font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(model.subtitleDelay == 0 ? Theme.dim : Theme.ivory)
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                }
+                delayButton("+¼", 0.25)
+                delayButton("+1", 1)
+            }
+            .buttonStyle(.plain)
+            .environment(\.layoutDirection, .leftToRight)
+            .padding(.horizontal, 6)
+            HStack {
+                Text("تطلع قبل")
+                Spacer()
+                if model.subtitleDelay != 0 { Text("اضغط الرقم يرجع صفر") }
+                Spacer()
+                Text("تطلع بعد")
+            }
+            .font(.plex(11)).foregroundStyle(Theme.faint)
+            .environment(\.layoutDirection, .leftToRight)
+            .padding(.horizontal, 8)
+        }
+        heading("حجم الخط")
+        HStack(spacing: 6) {
+            ForEach(SubSize.all) { s in
+                let on = abs(model.subtitleSize - s.scale) < 0.01
+                Button { model.setSubtitleSize(s.scale) } label: {
+                    Text(s.name).font(.plex(12, .medium)).lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(on ? Theme.onInk : .white)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(on ? Theme.ivory : Color.white.opacity(0.1), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 6)
+        heading("اللغة")
+        row("بدون ترجمة", model.subtitleIndex == nil) { model.chooseSubtitle(nil) }
+        ForEach(model.subtitleChoices()) { c in
+            row(c.label, model.subtitleIndex == c.index) { model.chooseSubtitle(c.index) }
+        }
+    }
+
+    private var delayLabel: String {
+        let d = model.subtitleDelay
+        if d == 0 { return "0" }
+        return (d > 0 ? "+" : "−") + String(format: "%g", abs(d))
+    }
+
+    private func delayButton(_ text: String, _ step: Double) -> some View {
+        Button { model.changeSubtitleDelay(to: model.subtitleDelay + step) } label: {
+            Text(text).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 46, height: 38)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private var audioRows: some View {
+        ForEach(model.audioChoices()) { c in
+            row(c.label, model.audioIndex == c.index) { model.chooseAudio(c.index); closePanel() }
+        }
+    }
+
+    @ViewBuilder private var qualityRows: some View {
+        row("الأصلية · \(model.sourceQuality)", model.reduced == nil) { model.chooseReduced(nil); closePanel() }
+        if model.hasOtherCopy {
+            row(model.usingUHD ? "نسخة 1080p" : "نسخة 4K", false) { model.switchCopy(); closePanel() }
+        }
+        heading("أخف على النت")
+        ForEach(reducedLevels, id: \.height) { r in
+            row(r.label, model.reduced == r) { model.chooseReduced(r); closePanel() }
+        }
+    }
+
+    private var speedRows: some View {
+        ForEach(speeds, id: \.self) { v in
+            row(v == 1 ? "عادي" : speedLabel(v), model.speed == v) { model.setSpeed(v); closePanel() }
+        }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.plex(12)).foregroundStyle(Theme.dim).padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 4)
+    }
+
+    private func row(_ text: String, _ on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(text).font(.plex(14, on ? .medium : .regular)).foregroundStyle(.white)
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ivory) }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 42)
+            .background(on ? Color.white.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func icon(_ name: String) -> some View {

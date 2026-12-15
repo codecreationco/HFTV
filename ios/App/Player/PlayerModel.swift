@@ -16,6 +16,11 @@ let reducedLevels = [
     Reduced(height: 480, bitrate: 1_500_000, label: "480p · أخف شي"),
 ]
 
+let speeds: [Float] = [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5]
+
+/** 1.5 → "1.5×", 2.0 → "2×" */
+func speedLabel(_ v: Float) -> String { String(format: "%g×", Double(v)) }
+
 struct TrackChoice: Identifiable, Hashable {
     let index: Int
     let label: String
@@ -38,6 +43,10 @@ final class PlayerModel: NSObject, ObservableObject {
     @Published var countdown: Int?
     @Published var subtitleText: String?
     @Published var subtitleSize: Double = UserDefaults.standard.object(forKey: "subSize") as? Double ?? 1.0
+    /** Subtitles show this many seconds later (negative: earlier); kept on this phone per file and subtitle. */
+    @Published private(set) var subtitleDelay: Double = 0
+    /** Back to 1 every time a title is opened; stays from one episode to the next. */
+    @Published private(set) var speed: Float = 1
     @Published var audioIndex: Int?
     @Published var subtitleIndex: Int?
     @Published var reduced: Reduced?
@@ -154,6 +163,7 @@ final class PlayerModel: NSObject, ObservableObject {
             let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": emby.headers])
             let pi = AVPlayerItem(asset: asset)
             pi.preferredForwardBufferDuration = 30
+            pi.audioTimePitchAlgorithm = .timeDomain
             startAt = seconds
             observe(pi)
             player.replaceCurrentItem(with: pi)
@@ -270,7 +280,27 @@ final class PlayerModel: NSObject, ObservableObject {
         }
     }
 
+    private var delayKey: String? {
+        guard let item, let i = subtitleIndex else { return nil }
+        return "subDelay:\(item.id):\(i)"
+    }
+
+    func changeSubtitleDelay(to seconds: Double) {
+        guard let k = delayKey else { return }
+        subtitleDelay = min(max(seconds, -300), 300)
+        if subtitleDelay == 0 { UserDefaults.standard.removeObject(forKey: k) } else { UserDefaults.standard.set(subtitleDelay, forKey: k) }
+        tick()
+    }
+
+    func setSpeed(_ v: Float) {
+        speed = v
+        // play() starts at this rate from now on.
+        player.defaultRate = v
+        if player.timeControlStatus != .paused { player.rate = v }
+    }
+
     private func loadSubtitles() async {
+        subtitleDelay = delayKey.map { UserDefaults.standard.double(forKey: $0) } ?? 0
         guard let idx = subtitleIndex, let item, let sid = source?.id else { cues = []; return }
         let c = await Subtitles.load(itemId: item.id, sourceId: sid, index: idx)
         if self.item?.id == item.id && subtitleIndex == idx { cues = c }
@@ -340,7 +370,7 @@ final class PlayerModel: NSObject, ObservableObject {
         if d.isFinite && d > 0 { duration = d }
         playing = player.timeControlStatus == .playing
         buffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate || pi.status == .unknown
-        subtitleText = cues.isEmpty ? nil : Subtitles.at(position, in: cues)
+        subtitleText = cues.isEmpty ? nil : Subtitles.at(position - subtitleDelay, in: cues)
         updateCountdown()
     }
 
