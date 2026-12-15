@@ -96,7 +96,12 @@ struct MainTabs: View {
         .tint(Theme.ivory)
         .environmentObject(router)
         .environmentObject(lists)
-        .task { await lists.load() }
+        .task {
+            await lists.load()
+            // After the first screen has what it needs.
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            await Catalog.shared.prepare()
+        }
         .fullScreenCover(item: $router.request) { req in
             PlayerView(request: req)
                 .environment(\.layoutDirection, .leftToRight)

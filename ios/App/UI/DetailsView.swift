@@ -58,6 +58,7 @@ struct DetailsView: View {
                 header
                 VStack(alignment: .leading, spacing: 14) {
                     Text(metaLine(item)).font(.plex(13)).foregroundStyle(Theme.dim)
+                    if let r = ratingDetail { Text(r).font(.plex(12)).foregroundStyle(Theme.faint) }
                     if let why = Shelves.shared.reasons[item.id] {
                         Text(why).font(.plex(12, .medium)).foregroundStyle(Theme.ivory)
                             .padding(.horizontal, 10).padding(.vertical, 4)
@@ -94,6 +95,16 @@ struct DetailsView: View {
         .ignoresSafeArea(edges: .top)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.load() }
+    }
+
+    /** What our rating is made of. */
+    private var ratingDetail: String? {
+        guard let e = Catalog.shared.entry(item.isEpisode ? (item.seriesId ?? item.id) : item.id) else { return nil }
+        var parts: [String] = []
+        if let r = e.imdb, let v = e.votes { parts.append(String(format: "IMDb %.1f من ", r) + votesLabel(v) + " صوت") }
+        if let c = e.critic { parts.append("النقاد \(c)%") }
+        if e.score == nil { parts.insert("بدون تقييم كافي", at: 0) }
+        return parts.joined(separator: "  ·  ")
     }
 
     private var header: some View {

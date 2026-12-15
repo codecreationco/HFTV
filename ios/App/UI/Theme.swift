@@ -51,10 +51,11 @@ extension Font {
 }
 
 /** Year · rating · length, as one short line. */
+@MainActor
 func metaLine(_ i: BaseItem) -> String {
     var parts: [String] = []
     if let y = i.productionYear { parts.append("\(y)") }
-    if let r = i.communityRating, r > 0 { parts.append(String(format: "★ %.1f", r)) }
+    if let r = shownRating(i) { parts.append(r) }
     if i.isSeries, let n = i.childCount, n > 0 { parts.append(n == 1 ? "موسم" : (n == 2 ? "موسمين" : "\(n) مواسم")) }
     if !i.isSeries, let t = i.runTimeTicks, t > 0 {
         let m = Int(Double(t) / ticksPerSecond / 60)

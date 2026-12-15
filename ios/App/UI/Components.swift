@@ -121,7 +121,7 @@ struct PosterCard: View {
     }
 
     private func metaShort(_ i: BaseItem) -> String {
-        [i.productionYear.map { "\($0)" }, i.communityRating.map { String(format: "★ %.1f", $0) }].compactMap { $0 }.joined(separator: " · ")
+        [i.productionYear.map { "\($0)" }, shownRating(i)].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

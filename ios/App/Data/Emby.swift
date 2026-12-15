@@ -170,6 +170,15 @@ final class Emby: @unchecked Sendable {
         return r.items
     }
 
+    /** A part of every movie and series there is, with only what Catalog needs; raw, as it is a lot to decode. */
+    func catalogPage(start: Int, limit: Int) async throws -> Data {
+        try await send(URLRequest(url: url("/Users/\(userId)/Items", [
+            "Recursive": true, "IncludeItemTypes": "Movie,Series", "StartIndex": start, "Limit": limit,
+            "SortBy": "DateCreated", "SortOrder": "Descending", "EnableImages": false, "EnableUserData": false,
+            "Fields": "ProviderIds,Path,Genres,CriticRating,ProductionYear,OriginalTitle,ProductionLocations",
+        ])))
+    }
+
     func byIds(_ ids: [String]) async throws -> [BaseItem] {
         if ids.isEmpty { return [] }
         var out: [BaseItem] = []
