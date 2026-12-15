@@ -244,7 +244,7 @@ struct FilterSheet: View {
             HStack {
                 Text("التقييم").font(.plex(15, .medium)).foregroundStyle(.white)
                 Spacer()
-                Text(filter.ranged ? String(format: "من %g إلى %g", filter.low, filter.high) : "الكل")
+                Text(filter.ranged ? String(format: "\u{2066}%g – %g\u{2069}", filter.low, filter.high) : "الكل")
                     .font(.plex(14, .medium)).foregroundStyle(filter.ranged ? Theme.ivory : Theme.dim)
             }
             RangeSlider(low: $filter.low, high: $filter.high)

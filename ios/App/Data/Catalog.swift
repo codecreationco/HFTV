@@ -449,10 +449,10 @@ struct SearchFilter: Equatable {
     }
 }
 
-/** "2.2 مليون", "500 ألف", "850" */
+/** "2.2M", "500K", "850" */
 func votesLabel(_ n: Int) -> String {
-    if n >= 1_000_000 { return String(format: "%.1f مليون", Double(n) / 1_000_000) }
-    if n >= 1_000 { return "\(n / 1_000) ألف" }
+    if n >= 1_000_000 { return String(format: "%.1fM", Double(n) / 1_000_000) }
+    if n >= 1_000 { return "\(n / 1_000)K" }
     return "\(n)"
 }
 

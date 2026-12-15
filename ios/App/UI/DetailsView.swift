@@ -97,14 +97,14 @@ struct DetailsView: View {
         .task { await model.load() }
     }
 
-    /** What our rating is made of. */
+    /** What our rating is made of, in English; the marks around it keep it left to right inside the Arabic page. */
     private var ratingDetail: String? {
         guard let e = Catalog.shared.entry(item.isEpisode ? (item.seriesId ?? item.id) : item.id) else { return nil }
         var parts: [String] = []
-        if let r = e.imdb, let v = e.votes { parts.append(String(format: "IMDb %.1f من ", r) + votesLabel(v) + " صوت") }
-        if let c = e.critic { parts.append("النقاد \(c)%") }
-        if e.score == nil { parts.insert("بدون تقييم كافي", at: 0) }
-        return parts.joined(separator: "  ·  ")
+        if let r = e.imdb, let v = e.votes { parts.append(String(format: "IMDb %.1f", r) + " (\(votesLabel(v)) votes)") }
+        if let c = e.critic { parts.append("Critics \(c)%") }
+        if e.score == nil { parts.insert("Not enough votes", at: 0) }
+        return "\u{2066}" + parts.joined(separator: "  ·  ") + "\u{2069}"
     }
 
     private var header: some View {
