@@ -138,6 +138,23 @@ class EmbyClient(private val store: SessionStore) {
             "EnableImages" to false, "EnableUserData" to false, "Limit" to 6000,
         )).Items
 
+    /**
+     * A part of every movie and series there is, with only what Catalog needs. [read] takes it as it arrives,
+     * on the calling thread, which Catalog keeps at a low priority.
+     */
+    fun <T> catalogPage(start: Int, limit: Int, read: (java.io.Reader) -> T): T {
+        val u = url("/Users/$userId/Items", mapOf(
+            "Recursive" to true, "IncludeItemTypes" to "Movie,Series", "StartIndex" to start, "Limit" to limit,
+            "SortBy" to "DateCreated", "SortOrder" to "Descending", "EnableImages" to false, "EnableUserData" to false,
+            "Fields" to "ProviderIds,Path,Genres,CriticRating,ProductionYear,OriginalTitle,ProductionLocations",
+        ))
+        return http.newCall(Request.Builder().url(u).header("Accept", "application/json").build()).execute().use { r ->
+            val body = r.body
+            if (!r.isSuccessful || body == null) throw EmbyException(r.code, "HTTP ${r.code}")
+            read(body.charStream())
+        }
+    }
+
     /** Emby's "more like this" for a movie or series. */
     suspend fun similar(id: String, limit: Int = 24): List<BaseItem> =
         get<ItemsResult>("/Items/$id/Similar", mapOf(

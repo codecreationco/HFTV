@@ -60,6 +60,7 @@ import com.hftv.tv.data.Library
 import com.hftv.tv.data.TICKS_PER_MS
 import com.hftv.tv.data.positionTicks
 import com.hftv.tv.data.ticksClock
+import com.hftv.tv.data.votesLabel
 import kotlinx.coroutines.CancellationException
 
 class DetailsState {
@@ -159,12 +160,16 @@ fun DetailsScreen(itemId: String) {
                     Spacer(Modifier.height(12.dp))
                     val meta = buildList {
                         item.ProductionYear?.let { add("$it") }
-                        item.CommunityRating?.let { add("★ %.1f".format(it)) }
-                        item.OfficialRating?.let { add(it) }
+                        shownRating(item)?.let { add(it) }
+                        item.OfficialRating?.let { add("\u2068$it\u2069") }   // on its own, or "PG" pulls the minutes out of order
                         item.RunTimeTicks?.takeIf { item.Type == "Movie" }?.let { add("${it / TICKS_PER_MS / 60000} د") }
                         if (item.Genres.isNotEmpty()) add(item.Genres.take(3).joinToString("، "))
                     }
                     Text(meta.joinToString("   ·   "), fontSize = 11.5.sp, color = Soft)
+                    ratingDetail(item)?.let {
+                        Spacer(Modifier.height(5.dp))
+                        Text(it, fontSize = 10.5.sp, color = Faint, maxLines = 1)
+                    }
                     HftvApp.instance.shelves.reasons[item.Id]?.let { why ->
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -290,4 +295,16 @@ private fun SeriesActions(series: BaseItem, st: DetailsState, nav: Navigator, ep
             )
         }
     }
+}
+
+/** What our rating is made of: "IMDb 8.7 (1.2M votes) · Critics 85%". */
+private fun ratingDetail(item: BaseItem): String? {
+    val e = HftvApp.instance.catalog.entry(item.Id) ?: return null
+    val parts = buildList {
+        if (e.score.isNaN()) add("Not enough votes")
+        if (e.votes > 0) add("IMDb ${e.imdbTenths / 10}.${e.imdbTenths % 10} (${votesLabel(e.votes)} votes)")
+        if (e.critic >= 0) add("Critics ${e.critic}%")
+    }
+    // Kept left to right inside the Arabic page.
+    return "\u2066" + parts.joinToString("  ·  ") + "\u2069"
 }

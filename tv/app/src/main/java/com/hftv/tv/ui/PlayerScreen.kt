@@ -130,6 +130,11 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
 
     LaunchedEffect(Unit) { ctrl.start(itemId, startTicks) }
     DisposableEffect(Unit) { onDispose { ctrl.release() } }
+    // Nothing big is read from the server while something plays.
+    DisposableEffect(Unit) {
+        HftvApp.instance.catalog.held = true
+        onDispose { HftvApp.instance.catalog.held = false }
+    }
 
     // Leaving the app (Home button) pauses; progress is reported by the pause itself.
     val lifecycle = LocalLifecycleOwner.current.lifecycle

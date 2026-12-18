@@ -51,6 +51,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.hftv.tv.HftvApp
+import java.util.Locale
 import com.hftv.tv.data.BaseItem
 import com.hftv.tv.data.Library
 import com.hftv.tv.data.progress
@@ -139,6 +140,13 @@ private fun FocusCard(
     }
 }
 
+/** Our rating when the title is in the list on the box, the server's until then; nothing when too few people rated it. */
+fun shownRating(i: BaseItem): String? {
+    val known = HftvApp.instance.catalog.entry(if (i.Type == "Episode") i.SeriesId ?: i.Id else i.Id)
+    val r = if (known != null) known.score else i.CommunityRating ?: 0.0
+    return if (r > 0) "★ %.1f".format(Locale.US, r) else null
+}
+
 /** Watch progress as the user sees it: none when the progress belongs to the other language copy. */
 val BaseItem.shownProgress: Float
     get() = if (HftvApp.instance.versions.isOtherCopy(this)) 0f else progress
@@ -182,7 +190,7 @@ fun PosterCard(
             modifier = Modifier.fillMaxWidth().let { if (nameOnFocus && !focused) it.alpha(0f) else it },
         )
         if (meta) {
-            val line = listOfNotNull(item.ProductionYear?.toString(), item.CommunityRating?.let { "★ %.1f".format(it) })
+            val line = listOfNotNull(item.ProductionYear?.toString(), shownRating(item))
             Text(line.joinToString("  ·  "), fontSize = 10.sp, color = Faint, maxLines = 1)
         }
     }

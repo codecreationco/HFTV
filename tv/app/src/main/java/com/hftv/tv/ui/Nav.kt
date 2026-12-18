@@ -14,6 +14,8 @@ sealed interface Screen {
     data object Home : Screen
     data object Account : Screen
     data object Search : Screen
+    /** The choices of custom search, for the search page below it on the stack. */
+    class Filter(val search: SearchState) : Screen
     /** parentId = null: the whole library of that type, across all of the user's libraries. */
     data class Library(
         val parentId: String?, val title: String, val collectionType: String?, val recursive: Boolean = true,

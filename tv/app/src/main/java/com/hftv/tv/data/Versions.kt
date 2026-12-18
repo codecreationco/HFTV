@@ -38,6 +38,10 @@ class Versions(context: Context, private val emby: EmbyClient) {
         runCatching { chosen.putAll(emby.json.decodeFromString(mapSer, prefs.getString("picks", "{}")!!)) }
     }
 
+    /** Title key → the copy the user watches, numbered as in the catalogue. */
+    fun picks(): Map<Long, Long> = chosen.toMap().entries
+        .mapNotNull { (k, v) -> v.id.toLongOrNull()?.let { CatalogEntry.keyCode(k) to it } }.toMap()
+
     /** The series for an episode, otherwise the item itself: what a version choice points at. */
     fun ownerId(i: BaseItem): String = if (i.Type == "Episode") i.SeriesId ?: i.Id else i.Id
 

@@ -8,6 +8,7 @@ import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.hftv.tv.data.Catalog
 import com.hftv.tv.data.EmbyClient
 import com.hftv.tv.data.Lists
 import com.hftv.tv.data.SessionStore
@@ -33,6 +34,8 @@ class HftvApp : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var lists: Lists
         private set
+    lateinit var catalog: Catalog
+        private set
 
     /** Outlives screens: used for the final "stopped" report after the player closes. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -46,6 +49,7 @@ class HftvApp : Application(), SingletonImageLoader.Factory {
         versions = Versions(this, emby)
         lists = Lists(emby)
         shelves = Shelves(this, emby, lists)
+        catalog = Catalog(this, emby, session, appScope)
     }
 
     // The box has 2 GB RAM: small memory cache, small images.

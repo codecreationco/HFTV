@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -30,9 +31,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -60,9 +63,13 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.hftv.tv.HftvApp
 import com.hftv.tv.data.BaseItem
+import com.hftv.tv.data.Catalog
+import com.hftv.tv.data.CatalogEntry
 import com.hftv.tv.data.Search
+import com.hftv.tv.data.SearchFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /** The letters of the on-screen keyboard, seven to a row. */
 private enum class Keys(val label: String, val rows: List<String>, val rtl: Boolean) {
@@ -71,17 +78,36 @@ private enum class Keys(val label: String, val rows: List<String>, val rtl: Bool
     Digits("123", listOf("1234567", "890-:.!"), false),
 }
 
+/** [filter]: null for a search by name only. */
+data class Query(val text: String, val filter: SearchFilter?)
+
+/** Titles of a custom search read from the server at a time. */
+private const val PART = 60
+
 class SearchState {
     var text by mutableStateOf("")
     var results by mutableStateOf<List<BaseItem>>(emptyList())
-    /** The text the results on screen answer: coming back from a title's page must not start over. */
-    var answered by mutableStateOf<String?>(null)
+    /** Custom search; it runs on the list kept on the box, not on the server. */
+    var filter by mutableStateOf(SearchFilter())
+    /** Everything custom search found; [results] holds as much of it as was looked at. */
+    var found by mutableStateOf<List<CatalogEntry>>(emptyList())
+    var read by mutableIntStateOf(0)
+    /** What the results on screen answer: coming back from a title's page must not start over. */
+    var answered by mutableStateOf<Query?>(null)
+    /** Set when the choices were opened: their answer takes the remote to the first result. */
+    var jump = false
     var failed by mutableStateOf(false)
     /** New for every answer, so it starts from the top; scrolling the old one while its titles change crashes. */
     var grid by mutableStateOf(LazyGridState())
 }
 
-/** Search by name: the keyboard on one side, the titles appear on the other while typing. */
+/** The full items of these entries, in the same order. */
+private suspend fun itemsOf(e: List<CatalogEntry>): List<BaseItem> {
+    val byId = HftvApp.instance.emby.shelfByIds(e.map { it.id.toString() }).associateBy { it.Id }
+    return e.mapNotNull { byId[it.id.toString()] }
+}
+
+/** Search by name, and custom search: the keyboard on one side, the titles appear on the other while typing. */
 @Composable
 fun SearchScreen() {
     val nav = LocalNav.current
@@ -97,23 +123,39 @@ fun SearchScreen() {
     if (typing) SystemKeyboard(st) { typing = false }
 
     val term = st.text.trim()
-    LaunchedEffect(term) {
-        if (term == st.answered) return@LaunchedEffect
+    val catalog = HftvApp.instance.catalog
+    val filter = st.filter.takeIf { it.count > 0 }
+    val ready = filter == null || catalog.state == Catalog.State.Ready
+    val query = Query(term, filter)
+    LaunchedEffect(query, ready) {
+        if (query == st.answered) {
+            st.jump = false
+            return@LaunchedEffect
+        }
         st.failed = false
-        if (term.length < 2) {
+        if (!ready || (filter == null && term.length < 2)) {
+            if (ready) st.jump = false
             st.results = emptyList()
+            st.found = emptyList()
             st.answered = null
             return@LaunchedEffect
         }
-        delay(400)
+        delay(if (st.jump) 0 else 400)
         while (true) {
             try {
                 // Arabic, Turkish and kids libraries, and what the user hid, are all here: they asked by name.
-                val found = Search.run(HftvApp.instance.emby, term)
+                val hits = if (filter != null) runFilter(filter, term) else emptyList()
+                val items = if (filter != null) itemsOf(hits.take(PART)) else Search.run(HftvApp.instance.emby, term)
                 st.grid = LazyGridState()
-                st.results = found
-                st.answered = term
+                st.results = items
+                st.found = hits
+                st.read = minOf(PART, hits.size)
+                st.answered = query
                 st.failed = false
+                if (st.jump) {
+                    st.jump = false
+                    items.firstOrNull()?.let { entry.pendingFocus = "res:${it.Id}" }
+                }
                 return@LaunchedEffect
             } catch (e: CancellationException) {
                 throw e
@@ -123,7 +165,25 @@ fun SearchScreen() {
             }
         }
     }
-    LaunchedEffect(Unit) { entry.ensureFocus(listOf("key:${keys.rows[0][0]}") + st.results.map { "res:${it.Id}" } + "key:ime") }
+    // Custom search can find thousands: the next part is read when the end of the list comes near.
+    LaunchedEffect(st.grid, st.found) {
+        val (grid, found) = st.grid to st.found
+        snapshotFlow {
+            val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (last > st.results.size - 25) st.read else found.size
+        }.collect { from ->
+            if (from >= found.size) return@collect
+            val part = found.subList(from, minOf(from + PART, found.size))
+            var more: List<BaseItem>? = null
+            while (more == null) more = try { itemsOf(part) } catch (e: CancellationException) { throw e } catch (e: Exception) { delay(4000); null }
+            // Another search may have answered meanwhile.
+            if (st.found !== found) return@collect
+            st.results = st.results + more
+            st.read = from + part.size
+        }
+    }
+    LaunchedEffect(Unit) { if (st.filter.count > 0) catalog.prepare(now = true) }
+    LaunchedEffect(Unit) { entry.ensureFocus(listOf("key:${keys.rows[0][0]}") + st.results.map { "res:${it.Id}" } + listOf("key:ime", "key:custom", "key:order")) }
 
     Row(
         Modifier.fillMaxSize().background(Base).padding(horizontal = ScreenPadH),
@@ -161,14 +221,32 @@ fun SearchScreen() {
                 }
             }
             KeyRow { Key("كيبورد التلفزيون أو الصوت", "key:ime") { typing = true } }
+            KeyRow {
+                Key(if (filter == null) "بحث مخصص" else "بحث مخصص · ${filter.count}", "key:custom", 2f, selected = filter != null) {
+                    st.jump = true
+                    nav.push(Screen.Filter(st))
+                }
+                if (filter != null) Key("امسح", "key:nofilter") {
+                    st.filter = SearchFilter(order = filter.order)
+                    entry.pendingFocus = "key:custom"
+                }
+            }
+            if (filter != null) KeyRow {
+                val orders = SearchFilter.Order.entries
+                Key("الترتيب: ${filter.order.label}", "key:order") {
+                    st.filter = filter.copy(order = orders[(filter.order.ordinal + 1) % orders.size])
+                }
+            }
         }
 
         Box(Modifier.weight(1f).fillMaxHeight()) {
             val note = when {
                 st.failed -> "السيرفر ما رد، أجرّب مرة ثانية…"
-                term.length < 2 -> "اكتب حرفين أو أكثر، والنتايج تطلع هني"
+                filter != null && catalog.state == Catalog.State.Failed -> "ما قدرت أجهّز قائمة المكتبة"
+                !ready -> "أجهّز قائمة المكتبة والتقييمات، أول مرة تاخذ شوي… ${catalog.percent}%"
+                filter == null && term.length < 2 -> "اكتب حرفين أو أكثر، والنتايج تطلع هني"
                 st.answered == null && st.results.isEmpty() -> "جاري البحث…"
-                st.answered == term && st.results.isEmpty() -> "ما لقيت شي"
+                st.answered == query && st.results.isEmpty() -> "ما لقيت شي"
                 else -> null
             }
             if (note != null && (st.results.isEmpty() || st.failed)) {
@@ -181,6 +259,9 @@ fun SearchScreen() {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                if (st.found.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "count") {
+                    Text("${"%,d".format(Locale.US, st.found.size)} نتيجة", fontSize = 12.sp, color = Soft)
+                }
                 items(st.results, key = { it.Id }) { item ->
                     PosterCard(item, "res:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { menu = item })
                 }

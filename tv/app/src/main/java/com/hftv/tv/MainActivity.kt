@@ -32,6 +32,7 @@ import com.hftv.tv.ui.AccountScreen
 import com.hftv.tv.ui.Base
 import com.hftv.tv.ui.HftvTheme
 import com.hftv.tv.ui.DetailsScreen
+import com.hftv.tv.ui.FilterScreen
 import com.hftv.tv.ui.HomeScreen
 import com.hftv.tv.ui.LibraryScreen
 import com.hftv.tv.ui.LocalEntry
@@ -84,6 +85,7 @@ private fun AppRoot(nav: Navigator) {
                     is Screen.Browse -> HomeScreen(s.page)
                     Screen.Account -> AccountScreen()
                     Screen.Search -> SearchScreen()
+                    is Screen.Filter -> FilterScreen(s.search)
                     is Screen.Library -> LibraryScreen(s)
                     is Screen.Details -> DetailsScreen(s.itemId)
                     is Screen.Player -> PlayerScreen(s.itemId, s.startTicks)

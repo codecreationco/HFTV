@@ -171,6 +171,9 @@ fun HomeScreen(page: Page = Page.Home) {
     val st = rememberInEntry("home") { HomeState() }
     val column = rememberInEntry("column") { LazyListState() }
 
+    // Our ratings and the list behind custom search: made in the background, after the page itself.
+    LaunchedEffect(Unit) { app.catalog.prepare() }
+
     // Runs every time the page comes back on screen: refresh what changes while watching.
     LaunchedEffect(st.reload) {
         try {
@@ -200,7 +203,7 @@ fun HomeScreen(page: Page = Page.Home) {
                 st.reload++
             }
         } catch (e: Exception) {
-            st.error = "تعذّر الاتصال بالسيرفر: ${e.message}"
+            st.error = if (e is java.io.IOException) "تعذّر الاتصال بالسيرفر: ${e.message}" else "صار خطأ بالبرنامج: ${e.message}"
             delay(8_000)
             st.reload++
         }
