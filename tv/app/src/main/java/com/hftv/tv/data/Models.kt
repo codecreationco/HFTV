@@ -41,6 +41,7 @@ data class MediaStream(
     val IsTextSubtitleStream: Boolean = false,
     val Height: Int? = null,
     val Width: Int? = null,
+    val BitDepth: Int? = null,
 )
 
 @Serializable

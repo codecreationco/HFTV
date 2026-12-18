@@ -3,6 +3,8 @@
 package com.hftv.tv.ui
 
 import android.content.Context
+import android.media.MediaCodecInfo.CodecProfileLevel
+import android.media.MediaCodecList
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +20,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.common.util.Util
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -73,10 +76,14 @@ class PlayerController(
     private val emby: EmbyClient,
     private val appScope: CoroutineScope,
 ) {
-    private data class Meta(val item: BaseItem, val source: MediaSource, val playSessionId: String, val transcoding: Boolean)
+    private data class Meta(val item: BaseItem, val source: MediaSource, val playSessionId: String, val transcoding: Boolean, val level: Reduced?)
 
     /** Lighter picture chosen for this title (kept per series or movie on this box), or null for the file as it is. */
-    var reduced by mutableStateOf<Reduced?>(null)
+    private var reduced: Reduced? = null
+    /** The user asked for the file as it is, even where the box says it cannot show it. */
+    private var asItIs = false
+    /** The lighter picture playing now: the user's choice, or made because the box cannot show the file. */
+    var level by mutableStateOf<Reduced?>(null)
         private set
     private var reducedKey: String? = null
 
@@ -171,11 +178,19 @@ class PlayerController(
 
             override fun onTracksChanged(tracks: Tracks) {
                 loadSubtitleDelay()
+                // No decoder at all for this picture: the sound would play over a black screen.
+                if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) {
+                    val m = current ?: return
+                    if (m.level == null && triedFallback.add("video:" + m.item.Id)) {
+                        convert(m, ReducedLevels.first()) { error = "تعذّر التشغيل:\n${it.message}" }
+                        return
+                    }
+                }
                 // The box cannot decode this sound itself: the server converts it.
                 if (renderers.decodeAudio && tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO)) {
                     val m = current ?: return
                     if (!m.transcoding && triedFallback.add(m.item.Id)) {
-                        convertAudio(m) { error = "تعذّر تغيير السرعة:\n${it.message}" }
+                        convert(m, null) { error = "تعذّر تغيير السرعة:\n${it.message}" }
                     }
                 }
             }
@@ -186,8 +201,14 @@ class PlayerController(
 
             override fun onPlayerError(e: PlaybackException) {
                 val m = current
-                if (m != null && !m.transcoding && triedFallback.add(m.item.Id)) {
-                    convertAudio(m) { error = "تعذّر التشغيل:\n${e.errorCodeName}\n${it.message}" }
+                val format = (e as? ExoPlaybackException)?.rendererFormat
+                val picture = MimeTypes.isVideo(format?.sampleMimeType)
+                val failed = { x: Exception -> error = "تعذّر التشغيل:\n${e.errorCodeName}\n${x.message}" }
+                if (m != null && m.level == null && (picture || m.transcoding) && triedFallback.add("video:" + m.item.Id)) {
+                    // The box cannot show this picture, or keeping it was not enough: the server makes it again.
+                    convert(m, ReducedLevels.first(), failed)
+                } else if (m != null && !m.transcoding && triedFallback.add(m.item.Id)) {
+                    convert(m, null, failed)
                 } else {
                     error = "تعذّر التشغيل:\n${e.errorCodeName}\n${e.cause?.message ?: e.message ?: ""}"
                 }
@@ -203,14 +224,16 @@ class PlayerController(
         nextSpeed = null
     }
 
-    /** Same picture from the same second, with the sound converted by the server. */
-    private fun convertAudio(m: Meta, failed: (Exception) -> Unit) {
+    /** From the same second, with the sound converted by the server; with [to], the picture too. */
+    private fun convert(m: Meta, to: Reduced?, failed: (Exception) -> Unit) {
         val pos = player.currentPosition
         val index = player.currentMediaItemIndex
         scope.launch {
             try {
-                val mi = buildMediaItem(m.item, pos * TICKS_PER_MS, transcode = true, isPlayback = true)
+                finish(m, pos)
+                val mi = buildMediaItem(m.item, pos * TICKS_PER_MS, transcode = true, isPlayback = true, level = to)
                 current = metas[m.item.Id]
+                level = current?.level
                 player.replaceMediaItem(index, mi)
                 player.seekTo(index, pos)
                 player.prepare()
@@ -222,6 +245,12 @@ class PlayerController(
                 failed(e)
             }
         }
+    }
+
+    /** Ends this stream on the server and waits for it: the account allows only so many at a time. */
+    private suspend fun finish(m: Meta, positionMs: Long) {
+        emby.report("/Stopped", body(m, positionMs, paused = true))
+        if (m.transcoding) emby.stopEncoding(m.playSessionId)
     }
 
     // ---------------------------------------------------------------- speed
@@ -277,7 +306,9 @@ class PlayerController(
             }
             val startAt = startTicks ?: if (!played && resumeTicks > 0) resumeTicks else 0L
             reducedKey = "reduced:" + (key ?: owner.Id)
-            reduced = ReducedLevels.firstOrNull { it.height == prefs.getInt(reducedKey, 0) }
+            val saved = prefs.getInt(reducedKey, -1)
+            reduced = ReducedLevels.firstOrNull { it.height == saved }
+            asItIs = saved == 0
             play(item, startAt)
             startProgressLoop()
         } catch (e: CancellationException) {
@@ -301,6 +332,7 @@ class PlayerController(
 
     private fun show(m: Meta) {
         current = m
+        level = m.level
         val i = m.item
         item = i
         title = if (i.Type == "Episode") i.SeriesName ?: i.Name else i.Name
@@ -319,16 +351,16 @@ class PlayerController(
         i.SeriesId?.let { sid -> episodeLists[sid]?.let { episodes = it } }
     }
 
-    /** Plays the file as it is again ([level] null) or a lighter picture, from the same second; remembered per title. */
-    fun chooseReduced(level: Reduced?) {
+    /** Plays the file as it is again ([to] null) or a lighter picture, from the same second; remembered per title. */
+    fun chooseReduced(to: Reduced?) {
         val m = current ?: return
-        reduced = level
-        reducedKey?.let { k -> prefs.edit().apply { if (level == null) remove(k) else putInt(k, level.height) }.apply() }
+        reduced = to
+        asItIs = to == null
+        reducedKey?.let { prefs.edit().putInt(it, to?.height ?: 0).apply() }
         val pos = player.currentPosition
         scope.launch {
             try {
-                appScope.launch { emby.report("/Stopped", body(m, pos, paused = true)) }
-                if (m.transcoding) appScope.launch { emby.stopEncoding(m.playSessionId) }
+                finish(m, pos)
                 play(m.item, pos * TICKS_PER_MS)
             } catch (e: CancellationException) {
                 throw e
@@ -346,12 +378,12 @@ class PlayerController(
         val owner = (if (toUhd) c.uhd else c.hd) ?: return
         val pos = player.currentPosition
         reduced = null
+        asItIs = false
         reducedKey?.let { prefs.edit().remove(it).apply() }
         scope.launch {
             try {
                 val target = matching(m.item, owner) ?: return@launch
-                appScope.launch { emby.report("/Stopped", body(m, pos, paused = true)) }
-                if (m.transcoding) appScope.launch { emby.stopEncoding(m.playSessionId) }
+                finish(m, pos)
                 play(target, pos * TICKS_PER_MS)
             } catch (e: CancellationException) {
                 throw e
@@ -389,13 +421,16 @@ class PlayerController(
     private suspend fun episodesOf(seriesId: String): List<BaseItem> =
         episodeLists[seriesId] ?: emby.episodes(seriesId).also { episodeLists[seriesId] = it }
 
-    private suspend fun buildMediaItem(item: BaseItem, startTicks: Long, transcode: Boolean, isPlayback: Boolean): MediaItem {
+    private suspend fun buildMediaItem(item: BaseItem, startTicks: Long, transcode: Boolean, isPlayback: Boolean, level: Reduced? = null): MediaItem {
         val info = emby.playbackInfo(item.Id, startTicks, isPlayback)
-        val src = info.MediaSources.firstOrNull() ?: throw IllegalStateException("الملف غير متوفر على السيرفر")
+        val src = info.MediaSources.firstOrNull() ?: metas[item.Id]?.source ?: throw IllegalStateException(
+            if (info.ErrorCode == "RateLimitExceeded") "فيه أجهزة ثانية تشغّل بنفس الحساب، وقّف واحد منهم وجرّب"
+            else "الملف غير متوفر على السيرفر" + (info.ErrorCode?.let { " ($it)" } ?: "")
+        )
         val session = info.PlaySessionId ?: UUID.randomUUID().toString().replace("-", "")
         val audioIndex = src.MediaStreams.firstOrNull { it.Type == "Audio" && it.IsDefault }?.Index
             ?: src.MediaStreams.firstOrNull { it.Type == "Audio" }?.Index
-        val r = reduced
+        val r = level ?: reduced ?: if (!asItIs && cannotShow(src)) ReducedLevels.first() else null
         val url = when {
             r != null -> emby.reducedUrl(item.Id, src, session, audioIndex, r.height, r.bitrate)
             transcode -> emby.hlsUrl(item.Id, src, session, audioIndex)
@@ -417,7 +452,7 @@ class PlayerController(
                     .build()
             }
 
-        metas[item.Id] = Meta(item, src, session, converted)
+        metas[item.Id] = Meta(item, src, session, converted, r)
         return MediaItem.Builder()
             .setUri(url)
             .setMediaId(item.Id)
@@ -598,6 +633,25 @@ class PlayerController(
 
     companion object {
         private var nextSpeed: Float? = null
+
+        /** 10-bit video (common in anime) on a box with no decoder that claims it: it fails, or shows green blocks. */
+        private fun cannotShow(src: MediaSource): Boolean {
+            val v = src.MediaStreams.firstOrNull { it.Type == "Video" } ?: return false
+            if ((v.BitDepth ?: 8) <= 8) return false
+            val (mime, profiles) = when (v.Codec?.lowercase()) {
+                "h264", "avc" -> MimeTypes.VIDEO_H264 to setOf(CodecProfileLevel.AVCProfileHigh10)
+                "hevc", "h265" -> MimeTypes.VIDEO_H265 to setOf(
+                    CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCProfileMain10HDR10Plus,
+                )
+                else -> return false
+            }
+            return runCatching {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.none { c ->
+                    !c.isEncoder && c.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
+                        c.getCapabilitiesForType(mime).profileLevels.any { it.profile in profiles }
+                }
+            }.getOrDefault(false)
+        }
 
         fun displayTitle(item: BaseItem): String =
             if (item.Type == "Episode") "${item.SeriesName ?: ""}  ·  ${item.episodeLabel}  ${item.Name}" else item.Name

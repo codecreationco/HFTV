@@ -201,7 +201,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
         if (ctrl.neighbour(1) != null) add(Action.Next to "الحلقة التالية")
         add(Action.Subtitles to "الترجمة")
         if (ctrl.audioChoices().size > 1) add(Action.Audio to "الصوت")
-        add(Action.Quality to "الجودة · " + (ctrl.reduced?.height?.let { "${it}p" } ?: ctrl.quality))
+        add(Action.Quality to "الجودة · " + (ctrl.level?.height?.let { "${it}p" } ?: ctrl.quality))
         add(Action.Speed to if (ctrl.speed == 1f) "السرعة" else "السرعة · ${speedLabel(ctrl.speed)}")
     }
 
@@ -246,7 +246,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
             })
             Action.Quality -> {
                 // The file as it is (and its other copy, 4K or 1080p), then lighter pictures made by the server.
-                val reduced = ctrl.reduced
+                val reduced = ctrl.level
                 val files = buildList {
                     add(MenuRow("الأصلية · ${ctrl.sourceQuality}", reduced == null) { if (reduced != null) ctrl.chooseReduced(null) })
                     ctrl.otherQuality?.let { add(MenuRow("الأصلية · $it", false) { ctrl.switchQuality() }) }
