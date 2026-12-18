@@ -162,7 +162,7 @@ private const val ROW_FRONT = 10
 private val RowsTop = 58.dp
 private val StripHeight = 34.dp
 
-/** Home, Movies and Series: rows of posters with their names, nothing heavy on top. */
+/** Home, Movies, Series and Anime: rows of posters with their names, nothing heavy on top. */
 @Composable
 fun HomeScreen(page: Page = Page.Home) {
     val nav = LocalNav.current
@@ -240,7 +240,9 @@ fun HomeScreen(page: Page = Page.Home) {
     LaunchedEffect(rows, st.loaded) {
         val focusKeys = buildList {
             rows.forEach { r -> r.items.forEach { add("${r.key}:${it.Id}") }; if (r.more != null) add("${r.key}:more") }
-            addAll(listOf("nav:home", "nav:movies", "nav:series", "nav:account"))
+            // While the rows load, the tab that was just opened keeps the focus.
+            add(when (page) { Page.Home -> "nav:home"; Page.Series -> "nav:series"; Page.Movies -> "nav:movies"; Page.Anime -> "nav:anime" })
+            addAll(listOf("nav:home", "nav:series", "nav:movies", "nav:anime", "nav:search", "nav:account"))
         }
         entry.ensureFocus(focusKeys)
     }
@@ -270,7 +272,7 @@ private fun BoxScope.TopNav(nav: Navigator, page: Page) {
             "HFTV", fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.04.em, color = Ink,
             modifier = Modifier.padding(start = 12.dp, end = 16.dp),
         )
-        // Movies and Series sit on top of Home: going home is going back, switching between them replaces.
+        // Movies, Series and Anime sit on top of Home: going home is going back, switching between them replaces.
         fun go(to: Page) {
             when {
                 to == page -> Unit
@@ -282,6 +284,8 @@ private fun BoxScope.TopNav(nav: Navigator, page: Page) {
         NavItem("الرئيسية", "nav:home", selected = page == Page.Home) { go(Page.Home) }
         NavItem("مسلسلات", "nav:series", selected = page == Page.Series) { go(Page.Series) }
         NavItem("أفلام", "nav:movies", selected = page == Page.Movies) { go(Page.Movies) }
+        NavItem("أنمي", "nav:anime", selected = page == Page.Anime) { go(Page.Anime) }
+        NavItem("بحث", "nav:search", glyph = true) { nav.push(Screen.Search) }
         Spacer(Modifier.weight(1f))
         Surface(
             onClick = { nav.push(Screen.Account) },
@@ -300,7 +304,7 @@ private fun BoxScope.TopNav(nav: Navigator, page: Page) {
 }
 
 @Composable
-private fun NavItem(label: String, key: String, selected: Boolean = false, onClick: () -> Unit) {
+private fun NavItem(label: String, key: String, selected: Boolean = false, glyph: Boolean = false, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         modifier = Modifier.focusKey(key),
@@ -312,7 +316,10 @@ private fun NavItem(label: String, key: String, selected: Boolean = false, onCli
         ),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (glyph) SearchGlyph()
+                Text(label, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+            }
             Box(
                 Modifier.padding(top = 3.dp).size(3.dp)
                     .background(if (selected) Ink else Color.Transparent, CircleShape)
@@ -444,7 +451,10 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                             row.more?.let { m ->
                                 item(key = "${row.key}:more") {
                                     MoreCard("${row.key}:more", "عرض الكل", width = 90.dp, onFocus = { st.currentRow = row.key }) {
-                                        nav.push(Screen.Library(null, m.title, m.collectionType, genres = m.genres))
+                                        scope.launch {
+                                            val lib = m.library?.let { runCatching { HftvApp.instance.shelves.libraryId(it) }.getOrNull() }
+                                            nav.push(Screen.Library(lib, m.title, m.collectionType, genres = m.genres))
+                                        }
                                     }
                                 }
                             }

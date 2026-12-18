@@ -17,11 +17,11 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-/** The three browse pages. Home is personal; Movies and Series are the same for everyone. */
-enum class Page { Home, Movies, Series }
+/** The browse pages. Home is personal; the others are by kind. */
+enum class Page { Home, Movies, Series, Anime }
 
-/** Where a row's "عرض الكل" card goes: the full grid of that genre. */
-data class MoreLink(val title: String, val collectionType: String, val genres: String)
+/** Where a row's "عرض الكل" card goes: the full grid of that genre, in one [library] or in all of them. */
+data class MoreLink(val title: String, val collectionType: String, val genres: String?, val library: String? = null)
 
 /** Notes whether a request failed while a row was loading, so an empty row is not mistaken for "nothing to show". */
 class LoadTrace : AbstractCoroutineContextElement(LoadTrace) {
@@ -64,9 +64,10 @@ class ShelfSpec(
 /** A different row on each visit: drawn from the best of the ranked list, the higher ones more likely. */
 fun mixRow(ranked: List<BaseItem>, show: Int = 60, pool: Int = 120): List<BaseItem> {
     val r = java.util.Random()
-    return ranked.take(pool).withIndex()
-        .sortedByDescending { (i, _) -> Math.pow(r.nextDouble(), 1.0 + i / 15.0) }
-        .take(show).map { it.value }
+    // Each title draws its number once, before sorting: a number that changes while sorting breaks the sort.
+    return ranked.take(pool).mapIndexed { i, item -> Math.pow(r.nextDouble(), 1.0 + i / 15.0) to item }
+        .sortedByDescending { it.first }
+        .take(show).map { it.second }
 }
 
 /**
@@ -168,20 +169,27 @@ object Quality {
     fun european(i: BaseItem): Boolean = i.ProductionLocations.firstOrNull() in europe
 }
 
+private const val ANIME_SERIES = "TV - Anime"
+private const val ANIME_MOVIES = "Movies - Anime"
+
 /** Builds the rows of each page from Emby queries. */
 class Shelves(private val context: Context, private val emby: EmbyClient, private val lists: Lists) {
 
     private class Libs(private val views: List<BaseItem>) {
-        private fun id(name: String) = views.firstOrNull { it.Name.equals(name, ignoreCase = true) }?.Id
+        fun id(name: String) = views.firstOrNull { it.Name.equals(name, ignoreCase = true) }?.Id
         val movies = listOfNotNull(id("Movies"), id("Movies - 4K"))
         val series = listOfNotNull(id("TV"), id("TV - 4K"))
-        val animeSeries = listOfNotNull(id("TV - Anime"))
+        val animeSeries = listOfNotNull(id(ANIME_SERIES))
+        val animeMovies = listOfNotNull(id(ANIME_MOVIES))
         val asianSeries = listOfNotNull(id("TV - Asian"))
+        val dubbed = listOfNotNull(id("TV - Kids Arabic"))
     }
 
     private var libsCache: Libs? = null
     private val libsLock = Mutex()
     private suspend fun libs(): Libs = libsLock.withLock { libsCache ?: Libs(limited { emby.views() }).also { libsCache = it } }
+
+    suspend fun libraryId(name: String): String? = libs().id(name)
 
     /** Personal data comes from the user's Emby record (shared with the iPhone); the packed file is a fallback. */
     private fun personal(name: String, asset: String): String? =
@@ -295,6 +303,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     fun specs(page: Page): List<ShelfSpec> = when (page) {
         Page.Movies -> movieSpecs()
         Page.Series -> seriesSpecs()
+        Page.Anime -> animeSpecs()
         Page.Home -> homeSpecs()
     }
 
@@ -379,8 +388,11 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     }
 
     /** Genre rows in a new order on each visit, with a past year's best after every two of them. */
-    private fun withYears(rows: List<ShelfSpec>, type: String, year: Int): List<ShelfSpec> {
-        val years = (year - 1 downTo 2020).map { bestOfYear(type, it) }.iterator()
+    private fun withYears(rows: List<ShelfSpec>, type: String, year: Int): List<ShelfSpec> =
+        withYears(rows, year) { bestOfYear(type, it) }
+
+    private fun withYears(rows: List<ShelfSpec>, year: Int, best: (Int) -> ShelfSpec): List<ShelfSpec> {
+        val years = (year - 1 downTo 2020).map(best).iterator()
         return buildList {
             rows.shuffled().forEachIndexed { i, r ->
                 add(r)
@@ -466,6 +478,79 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
         )
         return listOfNotNull(trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv")) + top +
             withYears(rest, "Series", year)
+    }
+
+    // ---------------------------------------------------------------- anime
+
+    private val animeOk: (BaseItem) -> Boolean = { Quality.passes(it) && !Quality.isKids(it) }
+
+    private suspend fun anime(libIds: List<String>, type: String, q: Map<String, Any?>, keep: (BaseItem) -> Boolean = animeOk) =
+        query(libIds, type, mapOf(
+            "MinCommunityRating" to 6.5, "MinPremiereDate" to "1990-01-01",
+            "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 300,
+        ) + q, keep).sortedByDescending(Quality::score)
+
+    private fun animeYear(year: Int) = ShelfSpec("a:y$year", "أفضل أنمي $year") {
+        // Early in the year there is too little: the current year also counts the last.
+        val years = if (year == LocalDate.now().year && LocalDate.now().monthValue < 4) "${year - 1},$year" else "$year"
+        anime(libs().animeSeries, "Series", mapOf("Years" to years))
+    }
+
+    /** Anime dubbed in Arabic: the kids library titles that the anime library has too. */
+    private suspend fun dubbedAnime(): List<BaseItem> = coroutineScope {
+        val l = libs()
+        val known = async {
+            l.animeSeries.flatMap { limited { emby.titlesOf(it, "Series") } }
+                .flatMap { i -> i.ProviderIds.map { (k, v) -> "${k.lowercase()}:$v" } }.toSet()
+        }
+        val dubbed = query(l.dubbed, "Series", mapOf(
+            "MinCommunityRating" to 6.5, "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 1000,
+        ), keep = { true })
+        val ids = known.await()
+        dubbed.filter { i -> i.ProviderIds.any { (k, v) -> "${k.lowercase()}:$v" in ids } }
+    }
+
+    private fun animeSpecs(): List<ShelfSpec> {
+        val g: (String, String, String) -> ShelfSpec = { key, title, genres ->
+            ShelfSpec(key, title, MoreLink(title, "tvshows", genres, ANIME_SERIES)) {
+                anime(libs().animeSeries, "Series", mapOf("Genres" to genres))
+            }
+        }
+        val year = LocalDate.now().year
+        val t = taste
+        val top = listOfNotNull(
+            ShelfSpec("a:new", "حلقات جديدة", ordered = true) {
+                unique(libs().animeSeries.flatMap { limited { emby.latest(it, 80) } })
+                    .filter { i -> !Quality.isKids(i) && (i.Type != "Series" || Quality.passes(i)) }
+            },
+            t?.rows?.firstOrNull { it.key == "anime" }?.let { r -> ShelfSpec("a:taste", r.title) { tasteRow(r, t) } },
+            animeYear(year),
+            ShelfSpec("a:top", "الأعلى تقييماً", MoreLink("كل مسلسلات الأنمي", "tvshows", null, ANIME_SERIES)) {
+                anime(libs().animeSeries, "Series", mapOf("MinCommunityRating" to 8.0))
+            },
+            ShelfSpec("a:movies", "أفلام أنمي", MoreLink("كل أفلام الأنمي", "movies", null, ANIME_MOVIES)) {
+                anime(libs().animeMovies, "Movie", mapOf("MinCommunityRating" to 7.0))
+            },
+        )
+        val rest = listOf(
+            g("a:action", "أكشن", "Action|Martial Arts"),
+            g("a:adventure", "مغامرة وفانتازيا", "Adventure|Fantasy|Sci-Fi & Fantasy|Action/Adventure|Action & Adventure"),
+            g("a:mystery", "غموض ورعب", "Mystery|Thriller|Suspense|Crime|Horror"),
+            g("a:scifi", "خيال علمي", "Science Fiction|Sci-Fi & Fantasy"),
+            g("a:drama", "دراما", "Drama"),
+            g("a:romance", "رومانسي", "Romance"),
+            g("a:comedy", "كوميديا", "Comedy"),
+            g("a:sport", "رياضي", "Sport"),
+            ShelfSpec("a:short", "أنمي قصير · موسم واحد وخلص") {
+                anime(libs().animeSeries, "Series", mapOf("MinCommunityRating" to 7.5, "Limit" to 800),
+                    keep = { animeOk(it) && it.ChildCount == 1 && it.Status == "Ended" })
+            },
+            ShelfSpec("a:old", "أنمي زمان") {
+                anime(libs().animeSeries, "Series", mapOf("MinCommunityRating" to 7.5, "MaxPremiereDate" to "2007-12-31"))
+            },
+            ShelfSpec("a:dubbed", "أنمي مدبلج عربي") { dubbedAnime() },
+        )
+        return top + withYears(rest, year, ::animeYear)
     }
 
     // ---------------------------------------------------------------- home (personal)

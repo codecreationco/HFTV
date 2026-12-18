@@ -21,7 +21,7 @@ class EmbyException(val code: Int, message: String) : Exception(message)
 /** Fields the home screen needs to show a title large: text, rating and provider ids for matching. */
 private const val HERO_FIELDS = "Overview,Genres,CommunityRating,OfficialRating,ProductionYear,ProviderIds,Path"
 /** What the shelves need on top of the hero: enough to judge quality and to tell copies apart. */
-private const val SHELF_FIELDS = "$HERO_FIELDS,OriginalTitle,PremiereDate,CriticRating,ChildCount,ProductionLocations"
+private const val SHELF_FIELDS = "$HERO_FIELDS,OriginalTitle,PremiereDate,CriticRating,ChildCount,ProductionLocations,Status"
 private const val PREFS_ID = "hftv"
 
 /** Thin client for the parts of the Emby REST API this app uses. */
@@ -126,6 +126,17 @@ class EmbyClient(private val store: SessionStore) {
         get<ItemsResult>("/Users/$userId/Items", mapOf(
             "Recursive" to true, "ImageTypeLimit" to 1, "EnableUserData" to true, "Fields" to SHELF_FIELDS,
         ) + query).Items
+
+    /** Movies and series whose name matches, best match first. */
+    suspend fun search(term: String): List<BaseItem> =
+        shelfItems(mapOf("SearchTerm" to term, "IncludeItemTypes" to "Movie,Series", "Limit" to 60))
+
+    /** Only names and provider ids, for comparing whole libraries. */
+    suspend fun titlesOf(parentId: String, type: String): List<BaseItem> =
+        get<ItemsResult>("/Users/$userId/Items", mapOf(
+            "ParentId" to parentId, "IncludeItemTypes" to type, "Recursive" to true, "Fields" to "ProviderIds",
+            "EnableImages" to false, "EnableUserData" to false, "Limit" to 6000,
+        )).Items
 
     /** Emby's "more like this" for a movie or series. */
     suspend fun similar(id: String, limit: Int = 24): List<BaseItem> =

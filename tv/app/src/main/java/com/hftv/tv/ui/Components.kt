@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -45,6 +46,7 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Glow
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
@@ -175,7 +177,9 @@ fun PosterCard(
             item.Name, fontSize = if (meta) 11.5.sp else 12.sp, fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal,
             color = if (focused) Ink else Ink.copy(alpha = 0.82f),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = if (nameOnFocus && !focused) Modifier.alpha(0f) else Modifier,
+            // A Latin name reads left to right: laid out as Arabic, a long one loses its first letters.
+            textAlign = TextAlign.Right, style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+            modifier = Modifier.fillMaxWidth().let { if (nameOnFocus && !focused) it.alpha(0f) else it },
         )
         if (meta) {
             val line = listOfNotNull(item.ProductionYear?.toString(), item.CommunityRating?.let { "★ %.1f".format(it) })

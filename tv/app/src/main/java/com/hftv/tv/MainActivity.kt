@@ -42,6 +42,7 @@ import com.hftv.tv.ui.PlayerScreen
 import com.hftv.tv.ui.Screen
 import com.hftv.tv.ui.ScreenPadH
 import com.hftv.tv.ui.ScreenPadV
+import com.hftv.tv.ui.SearchScreen
 import com.hftv.tv.ui.focusKey
 
 class MainActivity : ComponentActivity() {
@@ -82,6 +83,7 @@ private fun AppRoot(nav: Navigator) {
                     Screen.Home -> HomeScreen()
                     is Screen.Browse -> HomeScreen(s.page)
                     Screen.Account -> AccountScreen()
+                    Screen.Search -> SearchScreen()
                     is Screen.Library -> LibraryScreen(s)
                     is Screen.Details -> DetailsScreen(s.itemId)
                     is Screen.Player -> PlayerScreen(s.itemId, s.startTicks)

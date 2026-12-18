@@ -45,11 +45,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.FilterChip
 import androidx.tv.material3.FilterChipDefaults
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.hftv.tv.HftvApp
@@ -176,6 +178,7 @@ fun DetailsScreen(itemId: String) {
                         Text(
                             it, fontSize = 12.5.sp, fontWeight = FontWeight.Light, lineHeight = 21.sp, color = Ink.copy(alpha = 0.8f),
                             maxLines = 4, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Right, modifier = Modifier.fillMaxWidth(),
+                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                         )
                     }
                 }

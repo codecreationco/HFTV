@@ -13,13 +13,14 @@ sealed interface Screen {
     data object Login : Screen
     data object Home : Screen
     data object Account : Screen
+    data object Search : Screen
     /** parentId = null: the whole library of that type, across all of the user's libraries. */
     data class Library(
         val parentId: String?, val title: String, val collectionType: String?, val recursive: Boolean = true,
         /** Only these genres ("Horror|Thriller"), for a row's "عرض الكل". */
         val genres: String? = null,
     ) : Screen
-    /** The Movies or Series page: rows by genre, like Home. */
+    /** The Movies, Series or Anime page: rows by genre, like Home. */
     data class Browse(val page: com.hftv.tv.data.Page) : Screen
     data class Details(val itemId: String) : Screen
     data class Player(val itemId: String, val startTicks: Long? = null) : Screen
