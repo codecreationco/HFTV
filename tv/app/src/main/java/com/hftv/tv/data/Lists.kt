@@ -1,6 +1,8 @@
 package com.hftv.tv.data
 
 import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -53,7 +55,19 @@ class Lists(private val emby: EmbyClient) {
     /** Reads the record once per launch (again when [force]). */
     suspend fun load(force: Boolean = false) = lock.withLock {
         if (prefs != null && !force) return@withLock
-        val custom = runCatching { emby.appPrefs()["CustomPrefs"] as? JsonObject }.getOrNull() ?: return@withLock
+        var found: JsonObject? = null
+        for (wait in longArrayOf(0, 1500, 4000)) {
+            delay(wait)
+            found = try {
+                emby.appPrefs()["CustomPrefs"] as? JsonObject ?: JsonObject(emptyMap())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (found != null) break
+        }
+        val custom = found ?: return@withLock
         prefs = custom
         mine.clear()
         string(custom, "mylist")?.let { raw -> runCatching { emby.json.decodeFromString(mineSer, raw) }.getOrNull() }
@@ -122,6 +136,16 @@ class Lists(private val emby: EmbyClient) {
         runCatching {
             val doc = emby.appPrefs()
             val custom = (doc["CustomPrefs"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            // The record could not be read at launch: keep what it holds instead of writing over it.
+            if (prefs == null) {
+                val old = JsonObject(custom)
+                fun <T> list(name: String, ser: kotlinx.serialization.KSerializer<List<T>>): List<T> =
+                    string(old, name)?.let { emby.json.decodeFromString(ser, it) }.orEmpty()
+                list("mylist", mineSer).forEach { mine.putIfAbsent(it.id, it) }
+                list("waiting", waitSer).forEach { waiting.putIfAbsent(it.id, it) }
+                list("hidden", markSer).forEach { hidden.putIfAbsent(it.id, it) }
+                list("dismissed", markSer).forEach { dismissed.putIfAbsent(it.id, it) }
+            }
             custom["mylist"] = JsonPrimitive(emby.json.encodeToString(mineSer, mine.values.sortedByDescending { it.at }))
             custom["waiting"] = JsonPrimitive(emby.json.encodeToString(waitSer, waiting.values.toList()))
             custom["hidden"] = JsonPrimitive(emby.json.encodeToString(markSer, hidden.values.sortedByDescending { it.at }))
@@ -147,7 +171,7 @@ class Lists(private val emby: EmbyClient) {
 
     /** What is new since the user caught up: a label and the first new episode, or null. */
     suspend fun news(w: Waiting): Pair<String, BaseItem>? {
-        val eps = runCatching { emby.episodes(w.id) }.getOrNull() ?: return null
+        val eps = emby.episodes(w.id)
         val regular = eps.filter { (it.ParentIndexNumber ?: 1) > 0 }
         if (regular.size <= w.episodes) return null
         val first = regular[w.episodes]

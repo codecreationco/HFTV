@@ -1,19 +1,38 @@
 package com.hftv.tv.data
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /** The three browse pages. Home is personal; Movies and Series are the same for everyone. */
 enum class Page { Home, Movies, Series }
 
 /** Where a row's "عرض الكل" card goes: the full grid of that genre. */
 data class MoreLink(val title: String, val collectionType: String, val genres: String)
+
+/** Notes whether a request failed while a row was loading, so an empty row is not mistaken for "nothing to show". */
+class LoadTrace : AbstractCoroutineContextElement(LoadTrace) {
+    companion object Key : CoroutineContext.Key<LoadTrace>
+
+    @Volatile var failed = false
+}
+
+suspend fun markLoadFailed() {
+    coroutineContext[LoadTrace]?.failed = true
+}
 
 /** One row of a browse page: its title, and how to fill it (ranked, best first). */
 class ShelfSpec(
@@ -23,8 +42,24 @@ class ShelfSpec(
     val more: MoreLink? = null,
     /** Kept in its own order (newest, a list to follow); every other row is mixed on each visit. */
     val ordered: Boolean = false,
-    val load: suspend () -> List<BaseItem>,
-)
+    private val load: suspend () -> List<BaseItem>,
+) {
+    /** The row's titles, or null when it came out empty because the server did not answer: worth another try. */
+    suspend fun fill(): List<BaseItem>? {
+        val trace = LoadTrace()
+        val list = withContext(trace) {
+            try {
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trace.failed = true
+                emptyList()
+            }
+        }
+        return if (list.isEmpty() && trace.failed) null else list
+    }
+}
 
 /** A different row on each visit: drawn from the best of the ranked list, the higher ones more likely. */
 fun mixRow(ranked: List<BaseItem>, show: Int = 60, pool: Int = 120): List<BaseItem> {
@@ -145,7 +180,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     }
 
     private var libsCache: Libs? = null
-    private suspend fun libs(): Libs = libsCache ?: Libs(emby.views()).also { libsCache = it }
+    private val libsLock = Mutex()
+    private suspend fun libs(): Libs = libsLock.withLock { libsCache ?: Libs(limited { emby.views() }).also { libsCache = it } }
 
     /** Personal data comes from the user's Emby record (shared with the iPhone); the packed file is a fallback. */
     private fun personal(name: String, asset: String): String? =
@@ -172,7 +208,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
 
     /** "ناطر الجديد": only the series that got something new since the user caught up. */
     private suspend fun waitingNews(): List<BaseItem> = coroutineScope {
-        val news = lists.waiting.values.map { w -> async { w.id to limited { lists.news(w) } } }.awaitAll()
+        val news = lists.waiting.values.map { w -> async { w.id to runCatching { limited { lists.news(w) } }.getOrNull() } }.awaitAll()
             .filter { it.second != null }
         if (news.isEmpty()) return@coroutineScope emptyList()
         val items = runCatching { limited { emby.shelfByIds(news.map { it.first }) } }.getOrDefault(emptyList()).associateBy { it.Id }
@@ -237,7 +273,24 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     /** At most a few requests at once: the server is shared and the box is small. */
     private val gate = Semaphore(6)
 
-    private suspend fun <T> limited(block: suspend () -> T): T = gate.withPermit { block() }
+    /** Tries twice: one lost request must not cost a whole row. */
+    private suspend fun <T> limited(block: suspend () -> T): T = try {
+        gate.withPermit { block() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (first: Exception) {
+        // Gone from the server: asking again gives the same answer.
+        if (first is EmbyException && first.code in setOf(400, 404)) throw first
+        delay(1500)
+        try {
+            gate.withPermit { block() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            markLoadFailed()
+            throw e
+        }
+    }
 
     fun specs(page: Page): List<ShelfSpec> = when (page) {
         Page.Movies -> movieSpecs()
@@ -424,7 +477,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
 
     private suspend fun seen(t: Taste): Seen = seenCache ?: run {
         val ids = (t.love + t.like + t.faded + t.drop + t.want).toSet()
-        val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList())
+        // Not kept when it failed, so the next row asks again.
+        val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrNull() ?: return Seen(ids, emptySet(), emptyMap())
         Seen(ids, items.mapNotNull(Library::providerKey).toSet(), items.associate { it.Id to it.Name })
             .also { seenCache = it }
     }

@@ -10,14 +10,27 @@ final class BrowseModel: ObservableObject {
     @Published var resume: [BaseItem] = []
     private var started = Set<String>()
     private var prepared = false
+    private var preparing: Task<Void, Never>?
+    /** Rows given up on after a few tries; they get another chance when the page shows again. */
+    private var failed = Set<String>()
 
     init(page: Page) { self.page = page }
 
+    /** In a task of its own: leaving the page does not cut it short. */
     func prepare(force: Bool = false) async {
+        if let t = preparing { await t.value }
         if prepared && !force { return }
-        prepared = true
+        let t = Task { await self.build(force: force) }
+        preparing = t
+        await t.value
+        preparing = nil
+    }
+
+    private func build(force: Bool) async {
         await UserLists.shared.load(force: force)
-        if force { rows = [:]; titles = [:]; started = [] }
+        // Without the user's record the personal rows are missing: build again next time the page shows.
+        prepared = UserLists.shared.loaded
+        if force { rows = [:]; titles = [:]; started = []; failed = [] }
         specs = Shelves.shared.specs(page)
         if page == .home { await loadResume() }
     }
@@ -36,9 +49,28 @@ final class BrowseModel: ObservableObject {
     func load(_ spec: ShelfSpec) async {
         guard !started.contains(spec.key) else { return }
         started.insert(spec.key)
-        let ranked = await spec.load()
-        rows[spec.key] = spec.ordered ? ranked : mixRow(ranked)
-        if let t = Shelves.shared.titles[spec.key] { titles[spec.key] = t }
+        // In a task of its own: scrolling past a row or opening a title would cancel it and leave it empty.
+        Task {
+            for wait in [0, 5, 20] {
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000) }
+                guard let ranked = await spec.fill() else { continue }
+                rows[spec.key] = spec.ordered ? ranked : mixRow(ranked)
+                if let t = Shelves.shared.titles[spec.key] { titles[spec.key] = t }
+                return
+            }
+            rows[spec.key] = []
+            failed.insert(spec.key)
+        }
+    }
+
+    func retryFailed() async {
+        let again = specs.filter { failed.contains($0.key) }
+        failed = []
+        for s in again {
+            rows[s.key] = nil
+            started.remove(s.key)
+            await load(s)
+        }
     }
 }
 
@@ -88,7 +120,10 @@ struct BrowseView: View {
         .navigationBarTitleDisplayMode(page == .home ? .inline : .large)
         .refreshable { await model.prepare(force: true) }
         .task { await model.prepare() }
-        .onAppear { if page == .home { Task { await model.loadResume() } } }
+        .onAppear {
+            Task { await model.retryFailed() }
+            if page == .home { Task { await model.loadResume() } }
+        }
     }
 }
 

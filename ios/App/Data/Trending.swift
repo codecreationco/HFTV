@@ -31,7 +31,7 @@ struct Trending {
                 "AnyProviderIdEquals": chunk.map { "tmdb.\($0)" }.joined(separator: ","),
                 "IncludeItemTypes": "Movie,Series",
             ]
-            found += (try? await Emby.shared.shelfItems(q)) ?? []
+            if let xs = try? await Emby.shared.shelfItems(q) { found += xs } else { LoadTrace.current?.fail() }
         }
         let byKey = Dictionary(grouping: Library.dedupe(found.filter(Quality.allowedPath))) { "\($0.kind)|\($0.provider("Tmdb") ?? "")" }
         return wanted.compactMap { byKey["\($0.type)|\($0.id)"]?.first }
@@ -48,7 +48,10 @@ struct Trending {
         if bearer { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         guard let (data, resp) = try? await Trending.http.data(for: r),
               (resp as? HTTPURLResponse)?.statusCode == 200,
-              let p = try? JSONDecoder().decode(Page.self, from: data) else { return [] }
+              let p = try? JSONDecoder().decode(Page.self, from: data) else {
+            LoadTrace.current?.fail()
+            return []
+        }
         return p.results
     }
 }

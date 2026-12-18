@@ -10,6 +10,15 @@ struct MoreLink: Hashable {
     var genres: String
 }
 
+/** Notes whether a request failed while a row was loading, so an empty row is not mistaken for "nothing to show". */
+final class LoadTrace: @unchecked Sendable {
+    @TaskLocal static var current: LoadTrace?
+    private let lock = NSLock()
+    private var _failed = false
+    var failed: Bool { lock.lock(); defer { lock.unlock() }; return _failed }
+    func fail() { lock.lock(); _failed = true; lock.unlock() }
+}
+
 /** One row of a page: its title, and how to fill it (ranked, best first). */
 struct ShelfSpec: Identifiable {
     let key: String
@@ -19,6 +28,13 @@ struct ShelfSpec: Identifiable {
     var ordered = false
     let load: () async -> [BaseItem]
     var id: String { key }
+
+    /** The row's titles, or nil when it came out empty because the server did not answer: worth another try. */
+    func fill() async -> [BaseItem]? {
+        let trace = LoadTrace()
+        let list = await LoadTrace.$current.withValue(trace) { await load() }
+        return list.isEmpty && trace.failed ? nil : list
+    }
 }
 
 /** A different row on each visit: drawn from the best of the ranked list, the higher ones more likely. */
@@ -96,7 +112,8 @@ final class Shelves: @unchecked Sendable {
 
     private func libs() async -> Libs {
         if let l = libsCache { return l }
-        let views = (try? await emby.views()) ?? []
+        // Not kept when it failed: an empty answer here would empty every row until the app restarts.
+        guard let views = try? await limited({ try await self.emby.views() }) else { return Libs() }
         func id(_ n: String) -> String? { views.first { $0.title.caseInsensitiveCompare(n) == .orderedSame }?.id }
         let l = Libs(
             movies: [id("Movies"), id("Movies - 4K")].compactMap { $0 },
@@ -108,7 +125,24 @@ final class Shelves: @unchecked Sendable {
         return l
     }
 
-    private func limited<T>(_ f: () async throws -> T) async rethrows -> T {
+    /** Tries twice: one lost request must not cost a whole row. */
+    private func limited<T>(_ f: () async throws -> T) async throws -> T {
+        do {
+            return try await gated(f)
+        } catch {
+            // Gone from the server: asking again gives the same answer.
+            if let e = error as? EmbyError, e.code == 400 || e.code == 404 { throw error }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            do {
+                return try await gated(f)
+            } catch {
+                LoadTrace.current?.fail()
+                throw error
+            }
+        }
+    }
+
+    private func gated<T>(_ f: () async throws -> T) async throws -> T {
         await gate.enter()
         defer { Task { await gate.leave() } }
         return try await f()
@@ -300,7 +334,8 @@ final class Shelves: @unchecked Sendable {
     private func seen(_ t: Taste) async -> Seen {
         if let s = seenCache { return s }
         let ids = t.allSeen
-        let xs = await items(Array(ids))
+        // Not kept when it failed, so the next row asks again.
+        guard let xs = try? await limited({ try await self.emby.byIds(Array(ids)) }) else { return Seen(ids: ids, keys: [], names: [:]) }
         let s = Seen(ids: ids, keys: Set(xs.compactMap(Library.providerKey)), names: Dictionary(xs.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
         seenCache = s
         return s

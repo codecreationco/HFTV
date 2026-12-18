@@ -42,7 +42,7 @@ class Trending(private val key: String?, private val emby: EmbyClient) {
                     "AnyProviderIdEquals" to ids.joinToString(",") { "tmdb.$it" },
                     "IncludeItemTypes" to "Movie,Series",
                 ))
-            }.getOrDefault(emptyList())
+            }.onFailure { markLoadFailed() }.getOrDefault(emptyList())
         }.filter { Quality.allowedPath(it) }
         val byKey = Library.dedupe(found).groupBy { it.Type to (it.ProviderIds.entries.firstOrNull { e -> e.key.equals("Tmdb", true) }?.value ?: "") }
         return wanted.mapNotNull { (type, id, _) -> byKey[type to id]?.firstOrNull() }
@@ -55,9 +55,9 @@ class Trending(private val key: String?, private val emby: EmbyClient) {
             val url = "https://api.themoviedb.org/3/trending/$kind/week?page=$page" + if (bearer) "" else "&api_key=$key"
             val req = Request.Builder().url(url).apply { if (bearer) header("Authorization", "Bearer $key") }.build()
             http.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@use emptyList()
+                if (!r.isSuccessful) error("HTTP ${r.code}")
                 emby.json.decodeFromString(Page.serializer(), r.body!!.string()).results
             }
-        }.getOrDefault(emptyList())
+        }.onFailure { markLoadFailed() }.getOrDefault(emptyList())
     }
 }

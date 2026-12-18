@@ -96,7 +96,13 @@ final class UserLists: ObservableObject {
 
     func load(force: Bool = false) async {
         if loaded && !force { return }
-        guard let doc = try? await emby.appPrefs() else { return }
+        var found: [String: Any]?
+        for wait in [0, 1.5, 4] {
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            found = try? await emby.appPrefs()
+            if found != nil { break }
+        }
+        guard let doc = found else { return }
         custom = doc["CustomPrefs"] as? [String: Any] ?? [:]
         mine = Dictionary(decode([Mine].self, "mylist")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         waiting = Dictionary(decode([Waiting].self, "waiting")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
@@ -215,6 +221,15 @@ final class UserLists: ObservableObject {
     private func save() async {
         guard var doc = try? await emby.appPrefs() else { return }
         var c = doc["CustomPrefs"] as? [String: Any] ?? [:]
+        // The record could not be read at launch: keep what it holds instead of writing over it.
+        if !loaded {
+            custom = c
+            for x in decode([Mine].self, "mylist") ?? [] where mine[x.id] == nil { mine[x.id] = x }
+            for x in decode([Waiting].self, "waiting") ?? [] where waiting[x.id] == nil { waiting[x.id] = x }
+            for x in decode([Mark].self, "hidden") ?? [] where hidden[x.id] == nil { hidden[x.id] = x }
+            for x in decode([Mark].self, "dismissed") ?? [] where dismissed[x.id] == nil { dismissed[x.id] = x }
+            loaded = true
+        }
         let enc = JSONEncoder()
         if let d = try? enc.encode(mine.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["mylist"] = String(decoding: d, as: UTF8.self) }
         if let d = try? enc.encode(Array(waiting.values)) { c["waiting"] = String(decoding: d, as: UTF8.self) }

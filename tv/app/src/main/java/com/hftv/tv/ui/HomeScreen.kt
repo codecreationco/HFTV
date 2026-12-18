@@ -68,6 +68,7 @@ import com.hftv.tv.data.positionTicks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class HomeState {
@@ -76,6 +77,9 @@ class HomeState {
     var specs by mutableStateOf<List<ShelfSpec>>(emptyList())
     /** Row key → its titles, ranked; filled as each row finishes loading. */
     val shelves = mutableStateMapOf<String, List<BaseItem>>()
+    /** Rows the server is slow with or did not answer for: the rows below show without waiting for them. */
+    val late = mutableStateMapOf<String, Boolean>()
+    private val loading = HashSet<String>()
     var loaded by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var reload by mutableIntStateOf(0)
@@ -83,6 +87,33 @@ class HomeState {
     /** The focused title, described in the strip at the bottom. */
     var focused by mutableStateOf<BaseItem?>(null)
     var currentRow by mutableStateOf("")
+
+    /**
+     * Fills the rows that are not filled yet. Runs in the app's own scope: opening a title or starting
+     * to watch must not cut the loading short. A row the server did not answer for is tried again.
+     */
+    fun fillRows(scope: CoroutineScope) {
+        for (spec in specs) {
+            if (spec.key in shelves || !loading.add(spec.key)) continue
+            scope.launch {
+                val slow = launch { delay(10_000); late[spec.key] = true }
+                try {
+                    for (wait in longArrayOf(0, 5_000, 20_000, 60_000)) {
+                        delay(wait)
+                        val ranked = spec.fill()
+                        if (ranked != null) {
+                            shelves[spec.key] = if (spec.ordered) ranked else mixRow(ranked)
+                            break
+                        }
+                        late[spec.key] = true
+                    }
+                } finally {
+                    slow.cancel()
+                    loading.remove(spec.key)
+                }
+            }
+        }
+    }
 }
 
 /** Where a click on a browse card goes when there is nothing to continue: the title's page. */
@@ -153,13 +184,8 @@ fun HomeScreen(page: Page = Page.Home) {
                     app.lists.load()
                     st.specs = app.shelves.specs(page)
                     st.loaded = true
-                    st.specs.forEach { spec ->
-                        launch {
-                            val ranked = runCatching { spec.load() }.getOrDefault(emptyList())
-                            st.shelves[spec.key] = if (spec.ordered) ranked else mixRow(ranked)
-                        }
-                    }
                 }
+                st.fillRows(app.appScope)
             }
             st.error = null
         } catch (e: CancellationException) {
@@ -168,9 +194,15 @@ fun HomeScreen(page: Page = Page.Home) {
             if (e.code == 401) {
                 app.session.clear()
                 nav.reset(Screen.Login)
-            } else st.error = e.message
+            } else {
+                st.error = e.message
+                delay(8_000)
+                st.reload++
+            }
         } catch (e: Exception) {
             st.error = "تعذّر الاتصال بالسيرفر: ${e.message}"
+            delay(8_000)
+            st.reload++
         }
     }
 
@@ -194,7 +226,7 @@ fun HomeScreen(page: Page = Page.Home) {
                 if (resume.isNotEmpty()) add(HomeRow("resume", "أكمل المشاهدة", resume, landscape = true))
                 if (nextUp.isNotEmpty()) add(HomeRow("next", "الحلقة التالية", nextUp, landscape = true))
                 for (spec in st.specs) {
-                    val ranked = (st.shelves[spec.key] ?: break).filterNot { it.isHiddenNow() }
+                    val ranked = (st.shelves[spec.key] ?: if (st.late[spec.key] == true) continue else break).filterNot { it.isHiddenNow() }
                     if (ranked.isEmpty()) continue
                     val (again, fresh) = ranked.partition { Library.dedupeKey(it) in front }
                     val shown = (fresh + again).take(ROW_SIZE)
