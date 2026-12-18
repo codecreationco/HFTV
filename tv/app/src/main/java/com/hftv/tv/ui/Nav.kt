@@ -22,6 +22,8 @@ sealed interface Screen {
         /** Only these genres ("Horror|Thriller"), for a row's "عرض الكل". */
         val genres: String? = null,
     ) : Screen
+    /** Every title of one row, for the rows that are not simply a genre. */
+    class Row(val spec: com.hftv.tv.data.ShelfSpec) : Screen
     /** The Movies, Series or Anime page: rows by genre, like Home. */
     data class Browse(val page: com.hftv.tv.data.Page) : Screen
     data class Details(val itemId: String) : Screen

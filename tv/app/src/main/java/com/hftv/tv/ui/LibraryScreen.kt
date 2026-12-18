@@ -31,7 +31,9 @@ import androidx.tv.material3.Text
 import com.hftv.tv.HftvApp
 import com.hftv.tv.data.BaseItem
 import com.hftv.tv.data.Library
+import com.hftv.tv.data.ShelfSpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -56,7 +58,6 @@ class LibraryState {
 
 @Composable
 fun LibraryScreen(screen: Screen.Library) {
-    val nav = LocalNav.current
     val entry = LocalEntry.current
     val emby = HftvApp.instance.emby
     val st = rememberInEntry("lib") { LibraryState() }
@@ -102,6 +103,71 @@ fun LibraryScreen(screen: Screen.Library) {
             .collect { last -> if (last > st.items.size - 30) loadMore() }
     }
 
+    TitleGrid(
+        screen.title, st.total.takeIf { it >= 0 && screen.parentId != null }, grid,
+        sorts = if (screen.recursive) SORTS.map { it.label } else emptyList(), sort = st.sort,
+        onSort = { i -> st.items.clear(); st.index.clear(); st.fetched = 0; st.total = -1; st.sort = i },
+        items = st.items, error = st.error, onMenu = { menu = it },
+    )
+}
+
+/** What a whole row can be put in order by. */
+private enum class RowOrder(val label: String) { Own("الافتراضي"), Rating("التقييم"), Year("السنة"), Name("الاسم") }
+
+private class RowState(first: RowOrder) {
+    var all: List<BaseItem>? = null
+    var order by mutableStateOf(first)
+    /** The titles in the chosen order: put in order once, so nothing moves under the user. */
+    var shown by mutableStateOf<List<BaseItem>?>(null)
+    var failed by mutableStateOf(false)
+
+    fun arrange() {
+        val list = all ?: return
+        val rated = { i: BaseItem -> ratingOf(i) }
+        shown = when (order) {
+            RowOrder.Own -> list
+            RowOrder.Rating -> list.sortedByDescending(rated)
+            RowOrder.Year -> list.sortedWith(compareByDescending<BaseItem> { it.ProductionYear ?: 0 }.thenByDescending(rated))
+            RowOrder.Name -> java.text.Collator.getInstance(java.util.Locale("ar")).let { c -> list.sortedWith { a, b -> c.compare(a.Name, b.Name) } }
+        }
+    }
+}
+
+/** "عرض الكل" of a row that is not simply a genre: all of its titles, not only the few the row has room for. */
+@Composable
+fun RowScreen(spec: ShelfSpec) {
+    val entry = LocalEntry.current
+    val orders = RowOrder.entries.filter { it != RowOrder.Own || !spec.restByRating }
+    val st = rememberInEntry("row") { RowState(orders.first()) }
+    val grid = rememberInEntry("grid") { LazyGridState() }
+    var menu by remember { mutableStateOf<BaseItem?>(null) }
+    menu?.let { ItemMenu(it, inResume = false) { menu = null } }
+
+    LaunchedEffect(Unit) {
+        while (st.all == null) {
+            st.all = spec.everything()
+            st.failed = st.all == null
+            if (st.failed) delay(5_000)
+        }
+        if (st.shown == null) st.arrange()
+        entry.ensureFocus(st.shown.orEmpty().filterNot { it.isHiddenNow() }.map { "lib:${it.Id}" } + orders.indices.map { "sort:$it" })
+    }
+
+    TitleGrid(
+        spec.title, st.shown?.count { !it.isHiddenNow() }, grid,
+        sorts = orders.map { it.label }, sort = orders.indexOf(st.order),
+        onSort = { i -> st.order = orders[i]; st.arrange(); grid.requestScrollToItem(0) },
+        items = st.shown.orEmpty(), error = if (st.failed) "السيرفر ما رد، جاري المحاولة مرة ثانية…" else null,
+        loading = st.shown == null && !st.failed, onMenu = { menu = it },
+    )
+}
+
+@Composable
+private fun TitleGrid(
+    title: String, count: Int?, grid: LazyGridState, sorts: List<String>, sort: Int, onSort: (Int) -> Unit,
+    items: List<BaseItem>, error: String?, loading: Boolean = false, onMenu: (BaseItem) -> Unit,
+) {
+    val nav = LocalNav.current
     LazyVerticalGrid(
         columns = GridCells.Fixed(6),
         state = grid,
@@ -116,27 +182,22 @@ fun LibraryScreen(screen: Screen.Library) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(screen.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                if (st.total >= 0 && screen.parentId != null) Text("${st.total}", color = Muted)
-                if (screen.recursive) SORTS.forEachIndexed { i, s ->
+                Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                if (count != null) Text("$count", color = Muted)
+                sorts.forEachIndexed { i, label ->
                     FilterChip(
-                        selected = st.sort == i,
-                        onClick = {
-                            if (st.sort != i) {
-                                st.items.clear(); st.index.clear(); st.fetched = 0; st.total = -1; st.sort = i
-                            }
-                        },
+                        selected = sort == i,
+                        onClick = { if (sort != i) onSort(i) },
                         modifier = Modifier.focusKey("sort:$i"),
-                    ) { Text(s.label) }
+                    ) { Text(label) }
                 }
             }
         }
-        st.error?.let { err ->
-            item(key = "error", span = { GridItemSpan(maxLineSpan) }) { Text(err, color = MaterialTheme.colorScheme.error) }
-        }
+        if (error != null) item(key = "error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) }
+        if (loading) item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { Text("جاري التحميل…", color = Soft) }
         // Titles the user hid stay out here too; only search finds them.
-        itemsIndexed(st.items.filterNot { it.isHiddenNow() }, key = { _, it -> it.Id }) { _, item ->
-            PosterCard(item, "lib:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { menu = item })
+        itemsIndexed(items.filterNot { it.isHiddenNow() }, key = { _, it -> it.Id }) { _, item ->
+            PosterCard(item, "lib:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { onMenu(item) })
         }
     }
 }

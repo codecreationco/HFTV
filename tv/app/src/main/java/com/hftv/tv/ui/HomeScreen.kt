@@ -150,7 +150,13 @@ fun openOrContinue(nav: Navigator, item: BaseItem, nextUp: List<BaseItem>, scope
     }
 }
 
-private class HomeRow(val key: String, val title: String, val items: List<BaseItem>, val landscape: Boolean, val more: MoreLink? = null)
+private class HomeRow(
+    val key: String, val title: String, val items: List<BaseItem>, val landscape: Boolean,
+    /** Where "عرض الكل" at the end of the row goes; null: everything is already on screen. */
+    val more: MoreLink? = null, val rest: ShelfSpec? = null,
+) {
+    val hasMore get() = more != null || rest != null
+}
 
 /** Titles per row on screen. */
 private const val ROW_SIZE = 30
@@ -234,7 +240,7 @@ fun HomeScreen(page: Page = Page.Home) {
                     val (again, fresh) = ranked.partition { Library.dedupeKey(it) in front }
                     val shown = (fresh + again).take(ROW_SIZE)
                     shown.take(ROW_FRONT).forEach { front.add(Library.dedupeKey(it)) }
-                    add(HomeRow(spec.key, spec.title, shown, landscape = false, more = spec.more))
+                    add(HomeRow(spec.key, spec.title, shown, landscape = false, more = spec.more, rest = spec.takeIf { it.hasRest(shown.size) }))
                 }
             }
         }
@@ -242,7 +248,7 @@ fun HomeScreen(page: Page = Page.Home) {
 
     LaunchedEffect(rows, st.loaded) {
         val focusKeys = buildList {
-            rows.forEach { r -> r.items.forEach { add("${r.key}:${it.Id}") }; if (r.more != null) add("${r.key}:more") }
+            rows.forEach { r -> r.items.forEach { add("${r.key}:${it.Id}") }; if (r.hasMore) add("${r.key}:more") }
             // While the rows load, the tab that was just opened keeps the focus.
             add(when (page) { Page.Home -> "nav:home"; Page.Series -> "nav:series"; Page.Movies -> "nav:movies"; Page.Anime -> "nav:anime" })
             addAll(listOf("nav:home", "nav:series", "nav:movies", "nav:anime", "nav:search", "nav:account"))
@@ -451,10 +457,12 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                                     )
                                 }
                             }
-                            row.more?.let { m ->
+                            if (row.hasMore) {
                                 item(key = "${row.key}:more") {
                                     MoreCard("${row.key}:more", "عرض الكل", width = 90.dp, onFocus = { st.currentRow = row.key }) {
-                                        scope.launch {
+                                        val m = row.more
+                                        if (m == null) row.rest?.let { nav.push(Screen.Row(it)) }
+                                        else scope.launch {
                                             val lib = m.library?.let { runCatching { HftvApp.instance.shelves.libraryId(it) }.getOrNull() }
                                             nav.push(Screen.Library(lib, m.title, m.collectionType, genres = m.genres))
                                         }

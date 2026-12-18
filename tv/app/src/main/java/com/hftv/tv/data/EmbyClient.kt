@@ -22,6 +22,8 @@ class EmbyException(val code: Int, message: String) : Exception(message)
 private const val HERO_FIELDS = "Overview,Genres,CommunityRating,OfficialRating,ProductionYear,ProviderIds,Path"
 /** What the shelves need on top of the hero: enough to judge quality and to tell copies apart. */
 private const val SHELF_FIELDS = "$HERO_FIELDS,OriginalTitle,PremiereDate,CriticRating,ChildCount,ProductionLocations,Status"
+private const val GRID_FIELDS =
+    "Genres,CommunityRating,OfficialRating,ProductionYear,ProviderIds,Path,OriginalTitle,PremiereDate,CriticRating,ChildCount,ProductionLocations,Status"
 private const val PREFS_ID = "hftv"
 
 /** Thin client for the parts of the Emby REST API this app uses. */
@@ -126,6 +128,10 @@ class EmbyClient(private val store: SessionStore) {
         get<ItemsResult>("/Users/$userId/Items", mapOf(
             "Recursive" to true, "ImageTypeLimit" to 1, "EnableUserData" to true, "Fields" to SHELF_FIELDS,
         ) + query).Items
+
+    /** Like [shelfItems] for long lists: without the descriptions, and in an order that holds from part to part. */
+    suspend fun gridItems(query: Map<String, Any?>): List<BaseItem> =
+        shelfItems(mapOf("Fields" to GRID_FIELDS, "SortBy" to "DateCreated,SortName", "SortOrder" to "Descending") + query)
 
     /** Movies and series whose name matches, best match first. */
     suspend fun search(term: String): List<BaseItem> =

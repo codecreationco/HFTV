@@ -35,6 +35,7 @@ import com.hftv.tv.ui.DetailsScreen
 import com.hftv.tv.ui.FilterScreen
 import com.hftv.tv.ui.HomeScreen
 import com.hftv.tv.ui.LibraryScreen
+import com.hftv.tv.ui.RowScreen
 import com.hftv.tv.ui.LocalEntry
 import com.hftv.tv.ui.LocalNav
 import com.hftv.tv.ui.LoginScreen
@@ -87,6 +88,7 @@ private fun AppRoot(nav: Navigator) {
                     Screen.Search -> SearchScreen()
                     is Screen.Filter -> FilterScreen(s.search)
                     is Screen.Library -> LibraryScreen(s)
+                    is Screen.Row -> RowScreen(s.spec)
                     is Screen.Details -> DetailsScreen(s.itemId)
                     is Screen.Player -> PlayerScreen(s.itemId, s.startTicks)
                     is Screen.Crash -> CrashScreen(s.text, nav)

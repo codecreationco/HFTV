@@ -141,10 +141,13 @@ private fun FocusCard(
 }
 
 /** Our rating when the title is in the list on the box, the server's until then; nothing when too few people rated it. */
-fun shownRating(i: BaseItem): String? {
+fun shownRating(i: BaseItem): String? = ratingOf(i).let { if (it > 0) "★ %.1f".format(Locale.US, it) else null }
+
+/** The number behind [shownRating]; 0 when there is none. */
+fun ratingOf(i: BaseItem): Double {
     val known = HftvApp.instance.catalog.entry(if (i.Type == "Episode") i.SeriesId ?: i.Id else i.Id)
-    val r = if (known != null) known.score else i.CommunityRating ?: 0.0
-    return if (r > 0) "★ %.1f".format(Locale.US, r) else null
+    // Unrated titles are NaN in the list, which would sort above everything.
+    return (if (known != null) known.score.takeIf { it > 0 } else i.CommunityRating) ?: 0.0
 }
 
 /** Watch progress as the user sees it: none when the progress belongs to the other language copy. */
