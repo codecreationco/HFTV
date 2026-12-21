@@ -61,6 +61,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
@@ -347,17 +352,29 @@ fun TicketCard(item: BaseItem, key: String, onClick: () -> Unit, onLongClick: ()
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun RankedCard(item: BaseItem, rank: Int, key: String, onClick: () -> Unit, onLongClick: () -> Unit, onFocus: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
-    Box(Modifier.width(122.dp)) {
+    // The row scrolls until the number beside the poster is in view too, not only the focused poster.
+    val density = LocalDensity.current
+    val whole = remember(density) {
+        object : BringIntoViewResponder {
+            override fun calculateRectForParent(localRect: Rect) = with(density) {
+                Rect(-16.dp.toPx(), localRect.top, (122.dp + ScreenPadH).toPx(), localRect.bottom)
+            }
+            override suspend fun bringChildIntoView(localRect: () -> Rect?) = Unit
+        }
+    }
+    Box(Modifier.width(122.dp).bringIntoViewResponder(whole)) {
         FocusCard(key, onClick, onLongClick, Modifier.width(90.dp).height(135.dp), onFocus, source) {
             ItemImage(Library.posterUrl(item), item.Name)
         }
         Text("$rank", fontSize = if (rank < 10) 78.sp else 53.sp, fontWeight = FontWeight.Black,
             fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, letterSpacing = (-3).sp,
-            color = if (focused) Signal else Ivory, modifier = Modifier.align(AbsoluteAlignment.BottomLeft))
+            // A focused card is lifted above its neighbours, its own number included, unless that is higher still.
+            color = if (focused) Signal else Ivory, modifier = Modifier.align(AbsoluteAlignment.BottomLeft).zIndex(1f))
     }
 }
 
