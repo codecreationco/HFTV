@@ -43,7 +43,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
@@ -289,9 +297,13 @@ fun HomeScreen(page: Page = Page.Home) {
         else entry.ensureFocus(focusKeys)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val move = remember { LastMove() }
+    Box(Modifier.fillMaxSize().onPreviewKeyEvent {
+        if (it.type == KeyEventType.KeyDown) move.down = it.key == Key.DirectionDown
+        false
+    }) {
         TopNav(nav, page)
-        if (st.error == null || rows.any { !it.loading }) Rows(rows, st, column, nav)
+        if (st.error == null || rows.any { !it.loading }) Rows(rows, st, column, nav, move)
         LaunchedEffect(rows, st.loaded) {
             if (!st.loaded) return@LaunchedEffect
             androidx.compose.runtime.snapshotFlow { column.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
@@ -475,7 +487,7 @@ private fun PlaceholderRow(landscape: Boolean, ranked: Boolean) {
 }
 
 @Composable
-private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListState, nav: Navigator) {
+private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListState, nav: Navigator, move: LastMove) {
     val defaultSpec = LocalBringIntoViewSpec.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf<Pair<BaseItem, Boolean>?>(null) }
@@ -513,6 +525,7 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                         }
                     }
                     val state = rememberInEntry("row:${row.key}") { LazyListState() }
+                    val allButton = remember { FocusRequester() }
                     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                         Row(Modifier.fillMaxWidth().height(24.dp).padding(horizontal = ScreenPadH),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -526,19 +539,23 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                                 Text("\u2066$n  /  ${row.items.size}\u2069", fontSize = 11.sp, color = Soft)
                             }
                             if (row.key == "h:picks" && !row.loading) {
-                                RowAction("بدّلها", "h:picks:mix") {
+                                RowAction("بدّلها", "h:picks:mix", move) {
                                     st.shelves[row.key] = st.shelves[row.key].orEmpty().shuffled()
                                     scope.launch { state.scrollToItem(0) }
                                 }
                             }
-                            if (row.hasMore) RowAction("عرض الكل", "${row.key}:all", showAll)
+                            if (row.hasMore) RowAction("عرض الكل", "${row.key}:all", move, Modifier.focusRequester(allButton), showAll)
                         }
                         if (row.loading) PlaceholderRow(row.landscape, row.key == "h:trend")
                         else LazyRow(
                             state = state,
                             contentPadding = PaddingValues(horizontal = ScreenPadH, vertical = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.fillMaxWidth().focusRestorer(),
+                            // "Up" from any card reaches the row's own button, however far along the row it is.
+                            modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
+                                (row.hasMore && it.type == KeyEventType.KeyDown && it.key == Key.DirectionUp)
+                                    .also { up -> if (up) allButton.requestFocus() }
+                            }.focusRestorer(),
                         ) {
                             itemsIndexed(row.items, key = { _, it -> it.Id }) { index, item ->
                                 val key = "${row.key}:${item.Id}"
@@ -568,7 +585,7 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                             }
                             if (row.hasMore) {
                                 item(key = "${row.key}:more") {
-                                    MoreCard("${row.key}:more", "عرض الكل", width = 90.dp,
+                                    MoreCard("${row.key}:more", "عرض الكل", width = if (row.key == "h:trend") 90.dp else 110.dp,
                                         onFocus = { st.currentRow = row.key }, onClick = showAll)
                                 }
                             }
@@ -580,10 +597,13 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
     }
 }
 
+/** Whether the last key was "down". Not state: it is only read while the focus looks for its next place. */
+private class LastMove { var down = false }
+
 @Composable
-private fun RowAction(label: String, key: String, action: () -> Unit) {
+private fun RowAction(label: String, key: String, move: LastMove, modifier: Modifier = Modifier, action: () -> Unit) {
     Surface(
-        onClick = action, modifier = Modifier.focusKey(key),
+        onClick = action, modifier = modifier.focusProperties { canFocus = !move.down }.focusKey(key),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = Soft,
             focusedContainerColor = Signal, focusedContentColor = OnInk),
