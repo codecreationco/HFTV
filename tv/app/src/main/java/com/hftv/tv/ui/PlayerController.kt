@@ -20,6 +20,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.common.util.Util
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -148,6 +149,7 @@ class PlayerController(
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setRenderersFactory(renderers)
+        .setLoadControl(loadControl())
         .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(emby.http)))
         .build()
         .apply {
@@ -633,6 +635,14 @@ class PlayerController(
 
     companion object {
         private var nextSpeed: Float? = null
+
+        /**
+         * How much video waits in memory. The player's own limit is 137 MB, more than all the memory some
+         * boxes give an app (128 MB): a large file filled it, and the app stopped on the way back.
+         */
+        fun bufferBytes(): Int = (Runtime.getRuntime().maxMemory() / 4).coerceIn(24L shl 20, 64L shl 20).toInt()
+
+        fun loadControl(): DefaultLoadControl = DefaultLoadControl.Builder().setTargetBufferBytes(bufferBytes()).build()
 
         /** 10-bit video (common in anime) on a box with no decoder that claims it: it fails, or shows green blocks. */
         private fun cannotShow(src: MediaSource): Boolean {

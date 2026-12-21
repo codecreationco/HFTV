@@ -12,6 +12,7 @@
         android:banner="@drawable/banner"
         android:icon="@drawable/ic_launcher"
         android:label="HFTV"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.HFTV">
 

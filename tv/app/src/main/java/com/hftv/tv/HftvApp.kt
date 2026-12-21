@@ -52,11 +52,16 @@ class HftvApp : Application(), SingletonImageLoader.Factory {
         catalog = Catalog(this, emby, session, appScope)
     }
 
+    /** 15% of an ordinary app's share, not of the large one the player gets. */
+    private val imageMemory by lazy {
+        (getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).memoryClass * 1024L * 1024 * 15 / 100
+    }
+
     // The box has 2 GB RAM: small memory cache, small images.
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { emby.http })) }
-            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }
+            .memoryCache { MemoryCache.Builder().maxSizeBytes(imageMemory).build() }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "img").absolutePath.toPath())

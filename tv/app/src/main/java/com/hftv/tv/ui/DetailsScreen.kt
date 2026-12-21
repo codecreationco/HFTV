@@ -36,6 +36,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.focusRestorer
@@ -147,20 +148,20 @@ fun DetailsScreen(itemId: String) {
                     )
                 }
             }
+            // The logo stays where it is; a page longer than the screen moves below it, never over it.
+            Wordmark(74.dp, Modifier.padding(start = ScreenPadH, top = 18.dp))
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(start = ScreenPadH, end = ScreenPadH, top = 20.dp, bottom = ScreenPadV)
+                Modifier.fillMaxSize().padding(top = 46.dp).clipToBounds().verticalScroll(rememberScrollState())
+                    .padding(start = ScreenPadH, end = ScreenPadH, top = 14.dp, bottom = 16.dp)
             ) {
-                Wordmark(74.dp)
-                Spacer(Modifier.height(29.dp))
                 st.error?.let { Text(it, color = Color(0xFFFFB4AB)) }
                 if (item == null) {
                     if (st.error == null) DetailSkeleton()
                     return@Column
                 }
                 Column(Modifier.width(410.dp)) {
-                    TitleArt(item, Modifier.width(320.dp).height(82.dp))
-                    Spacer(Modifier.height(12.dp))
+                    TitleArt(item, Modifier.width(320.dp).height(78.dp))
+                    Spacer(Modifier.height(10.dp))
                     val meta = buildList {
                         item.ProductionYear?.let { add("$it") }
                         shownRating(item)?.let { add(it) }
@@ -185,12 +186,13 @@ fun DetailsScreen(itemId: String) {
                     item.Overview?.let {
                         Text(
                             it, fontSize = 12.5.sp, fontWeight = FontWeight.Light, lineHeight = 21.sp, color = Ink.copy(alpha = 0.8f),
-                            maxLines = 4, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Right, modifier = Modifier.fillMaxWidth(),
+                            // With seasons to choose from, one line less, so the episodes fit on the screen.
+                            maxLines = if (st.seasons.size > 1) 3 else 4, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Right, modifier = Modifier.fillMaxWidth(),
                             style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                         )
                     }
                 }
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 if (!st.ready && st.error == null) {
                     BoneBlock(Modifier.width(190.dp).height(34.dp), rememberPulse())
                     Spacer(Modifier.height(28.dp))
