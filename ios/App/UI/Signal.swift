@@ -178,3 +178,29 @@ struct ScreenBackground: View {
             .onDisappear { settled = false }
     }
 }
+
+/// The page's own background again, over what scrolls, as far down as the navigation bar reaches.
+/// Posters fade out below the logo and the clock, and no edge shows while the page is at its top.
+private struct SolidTop: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlay {
+            GeometryReader { geo in
+                Theme.fade
+                    .mask {
+                        VStack(spacing: 0) {
+                            Rectangle().frame(height: geo.safeAreaInsets.top)
+                            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .ignoresSafeArea()
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+extension View {
+    func solidTop() -> some View { modifier(SolidTop()) }
+}

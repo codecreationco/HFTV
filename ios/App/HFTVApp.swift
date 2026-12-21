@@ -115,9 +115,10 @@ struct TabStack<Content: View>: View {
             content()
                 // Inside the stack: from outside, the page does not know the bar covers its end.
                 .safeAreaInset(edge: .bottom, spacing: 0) { SignalTabs(selection: $selection) }
+                .solidTop()
                 .navigationDestination(for: BaseItem.self) { DetailsView(item: $0) }
-                .navigationDestination(for: MoreLink.self) { GridView(link: $0) }
-                .navigationDestination(for: RowLink.self) { RowGrid(link: $0) }
+                .navigationDestination(for: MoreLink.self) { GridView(link: $0).solidTop() }
+                .navigationDestination(for: RowLink.self) { RowGrid(link: $0).solidTop() }
         }
         .toolbar(.hidden, for: .tabBar)
         .environmentObject(nav)
