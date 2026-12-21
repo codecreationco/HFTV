@@ -97,7 +97,7 @@ fun FilterScreen(search: SearchState) {
         count = runFilter(f, search.text.trim()).size
     }
 
-    Column(Modifier.fillMaxSize().background(Base).padding(horizontal = ScreenPadH, vertical = ScreenPadV)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = ScreenPadH, vertical = ScreenPadV)) {
         Row(Modifier.fillMaxWidth().height(ChipHeight), verticalAlignment = Alignment.CenterVertically) {
             Text("بحث مخصص", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Spacer(Modifier.width(14.dp))
@@ -164,6 +164,9 @@ fun FilterScreen(search: SearchState) {
                 },
                 "show", on = false, strong = true,
             ) { if (catalog.state == Catalog.State.Failed) catalog.prepare(now = true) else nav.pop() }
+            if (count == null && catalog.state != Catalog.State.Failed) {
+                BoneBlock(Modifier.padding(12.dp).width(90.dp).height(8.dp), rememberPulse())
+            }
         }
     }
 }

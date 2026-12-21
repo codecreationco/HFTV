@@ -34,7 +34,8 @@ targets:
         CFBundleDevelopmentRegion: ar
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBlue
         UIUserInterfaceStyle: Dark
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:

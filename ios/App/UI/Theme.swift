@@ -2,14 +2,20 @@ import SwiftUI
 import UIKit
 
 enum Theme {
-    static let base = Color(red: 0x0D / 255, green: 0x0E / 255, blue: 0x11 / 255)
-    static let card = Color(red: 0x1C / 255, green: 0x1D / 255, blue: 0x22 / 255)
-    static let surface = Color(red: 0x1A / 255, green: 0x1B / 255, blue: 0x20 / 255)
-    static let ink = Color(red: 0xF4 / 255, green: 0xF1 / 255, blue: 0xEC / 255)
-    static let ivory = Color(red: 0xE9 / 255, green: 0xE3 / 255, blue: 0xD8 / 255)
-    static let onInk = Color(red: 0x15 / 255, green: 0x16 / 255, blue: 0x1A / 255)
-    static let dim = Color.white.opacity(0.6)
-    static let faint = Color.white.opacity(0.38)
+    static let base = Color(red: 9/255, green: 13/255, blue: 21/255)
+    static let signal = Color(red: 89/255, green: 169/255, blue: 1)
+    static let navy = Color(red: 27/255, green: 51/255, blue: 81/255)
+    static let deep = Color(red: 14/255, green: 32/255, blue: 54/255)
+    static let card = Color(red: 24/255, green: 35/255, blue: 49/255)
+    static let surface = Color(red: 16/255, green: 25/255, blue: 37/255)
+    static let bone = Color(red: 34/255, green: 55/255, blue: 82/255)
+    static let ink = Color(red: 245/255, green: 247/255, blue: 253/255)
+    static let ivory = Color(red: 232/255, green: 241/255, blue: 1)
+    static let onInk = base
+    static let dim = Color.white.opacity(0.74)
+    static let faint = Color.white.opacity(0.58)
+    static let fade = LinearGradient(stops: [.init(color: navy, location: 0),
+        .init(color: deep, location: 0.16), .init(color: base, location: 0.66)], startPoint: .topTrailing, endPoint: .bottom)
     static let error = Color(red: 1, green: 0xB4 / 255, blue: 0xAB / 255)
 
     static func applyAppearance() {

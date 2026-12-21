@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
@@ -77,7 +78,7 @@ fun LoginScreen() {
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("HFTV", style = MaterialTheme.typography.displaySmall)
+            Wordmark(152.dp)
             Text("سجّل دخولك بحساب Emby", style = MaterialTheme.typography.titleMedium, color = Muted)
             // Address and user name are Latin text: keep them left-to-right.
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -106,6 +107,7 @@ fun LoginScreen() {
                     },
                 )
             }
+            if (busy) BoneBlock(Modifier.width(150.dp).height(6.dp), rememberPulse())
             Button(onClick = { submit() }, enabled = !busy) {
                 Text(if (busy) "جاري الدخول…" else "دخول")
             }

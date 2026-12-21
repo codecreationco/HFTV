@@ -12,7 +12,7 @@ struct LoginView: View {
     var body: some View {
         VStack(spacing: 18) {
             Spacer()
-            Text("HFTV").font(.plex(40, .bold)).foregroundStyle(Theme.ivory)
+            Wordmark().frame(width: 170)
             Text("سجّل دخولك بحساب Emby").font(.plex(15)).foregroundStyle(Theme.dim)
             VStack(spacing: 12) {
                 field("عنوان السيرفر", text: $server, keyboard: .URL)
@@ -25,6 +25,7 @@ struct LoginView: View {
             if let error { Text(error).font(.plex(13)).foregroundStyle(Theme.error).multilineTextAlignment(.center) }
             PillButton(title: busy ? "لحظة…" : "دخول", primary: true) { Task { await login() } }
                 .disabled(busy || server.isEmpty || user.isEmpty)
+            if busy { Skeleton().frame(height: 6).breathing() }
             Spacer()
             Spacer()
         }

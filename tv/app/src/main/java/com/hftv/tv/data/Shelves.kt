@@ -1,6 +1,7 @@
 package com.hftv.tv.data
 
 import android.content.Context
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,7 +19,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
 /** The browse pages. Home is personal; the others are by kind. */
-enum class Page { Home, Movies, Series, Anime }
+enum class Page { Home, Lists, Movies, Series, Anime }
 
 /** Where a row's "عرض الكل" card goes: the full grid of that genre, in one [library] or in all of them. */
 data class MoreLink(val title: String, val collectionType: String, val genres: String?, val library: String? = null)
@@ -270,10 +271,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
         }
     }
 
-    /**
-     * The list in its own order, without what is finished: marked done on the list page, or played here.
-     * A series listed once per season counts season by season, and shows once, at its first unfinished season.
-     */
+    /** Preserve the order and mark finished entries instead of dropping them. */
     private suspend fun watchList(w: WatchList): List<BaseItem> = coroutineScope {
         val ids = w.items.map { it.id }.distinct()
         val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrDefault(emptyList()).associateBy { it.Id }
@@ -289,25 +287,15 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                 null -> i.UserData?.Played == true
                 else -> seasons[e.id]?.firstOrNull { it.IndexNumber == n }?.UserData?.Played == true
             }
-            if (finished) continue
             out[e.id] = i
             reasons[i.Id] = listOfNotNull(
+                if (finished) "✓ شفته" else null,
                 labels.getOrNull(e.prio)?.takeIf { it.isNotEmpty() },
                 e.season?.let { "الموسم $it" },
                 e.note.takeIf { it.isNotBlank() },
             ).joinToString("  ·  ")
         }
         out.values.toList()
-    }
-
-    private fun watchListTitle(w: WatchList): String {
-        val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), runCatching { LocalDate.parse(w.release) }.getOrNull() ?: LocalDate.now())
-        return when {
-            days > 1 -> "قبل Doomsday · باقي $days أيام"
-            days == 1L -> "قبل Doomsday · باقي يوم"
-            days == 0L -> "Doomsday بالسينما اليوم"
-            else -> "قائمة مارفل"
-        }
     }
 
     private val trending by lazy { Trending(personal("tmdb", "tmdb.txt")?.trim(), emby) }
@@ -349,7 +337,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
         Page.Movies -> movieSpecs()
         Page.Series -> seriesSpecs()
         Page.Anime -> animeSpecs()
-        Page.Home -> homeSpecs()
+        Page.Home -> homeSpecs(false)
+        Page.Lists -> homeSpecs(true)
     }
 
     // ---------------------------------------------------------------- shared helpers
@@ -457,11 +446,43 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                     .sortedByDescending { (it.CommunityRating ?: 0.0) + (it.CriticRating ?: 0.0) / 100 }
             },
         )
-        return listOfNotNull(top[0], trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie")) + top.drop(1) +
-            withYears(rest, "Movie", year)
+        return discover("Movie", top, trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie"), rest, year)
     }
 
-    /** Genre rows in a new order on each visit, with a past year's best after every two of them. */
+
+    private fun discover(type: String, top: List<ShelfSpec>, trend: ShelfSpec?, rest: List<ShelfSpec>, year: Int): List<ShelfSpec> {
+        val priorities = listOf("mystery", "horror", "scifi")
+        val (featured, other) = rest.partition { it.key.substringAfter(':') in priorities }
+        fun pick(name: String) = featured.first { it.key.endsWith(":$name") }
+        fun recent(votes: Boolean): ShelfSpec {
+            val label = if (votes) "الأكثر تصويتًا" else "الأعلى تقييمًا"
+            return ShelfSpec("$type:recent:$votes", "$label · آخر 5 سنوات", ordered = true, varies = true) {
+                val catalog = com.hftv.tv.HftvApp.instance.catalog
+                if (catalog.entries.isEmpty()) {
+                    catalog.prepare(now = true)
+                    androidx.compose.runtime.snapshotFlow { catalog.state }.first {
+                        it == Catalog.State.Ready || it == Catalog.State.Failed
+                    }
+                }
+                val entries = catalog.entries
+                val ids = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val order = if (votes) compareByDescending<CatalogEntry> { it.votes }.thenByDescending { it.score }
+                        else compareByDescending<CatalogEntry> { it.score }.thenByDescending { it.votes }
+                    entries.asSequence().filter {
+                        it.year in year - 4..year && it.isSeries == (type == "Series") &&
+                            !it.anime && !it.dubbed && it.score >= 7.0
+                    }.sortedWith(order).map { it.id.toString() }.take(160).toList()
+                }
+                val found = limited { emby.shelfByIds(ids) }.associateBy { it.Id }
+                unique(ids.mapNotNull(found::get)).filter {
+                    Quality.allowedPath(it) && Quality.passes(it) && Quality.isLatin(it) && !Quality.isKids(it)
+                }
+            }
+        }
+        return listOfNotNull(pick("mystery"), recent(true), pick("horror"), top.first(), pick("scifi"),
+            recent(false), trend, top.last()) + withYears(other, type, year)
+    }
+
     private fun withYears(rows: List<ShelfSpec>, type: String, year: Int): List<ShelfSpec> =
         withYears(rows, year) { bestOfYear(type, it) }
 
@@ -546,8 +567,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                 }
             },
         )
-        return listOfNotNull(trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv")) + top +
-            withYears(rest, "Series", year)
+        return discover("Series", top, trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv"), rest, year)
     }
 
     // ---------------------------------------------------------------- anime
@@ -642,15 +662,16 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     // ---------------------------------------------------------------- home (personal)
 
     /** Titles the user has already seen, by id and by title key, so personal rows only suggest new ones. */
-    private class Seen(val ids: Set<String>, val keys: Set<String>, val names: Map<String, String>)
+    private class Seen(val ids: Set<String>, val keys: Set<String>, val names: Map<String, String>, val series: Set<String> = emptySet())
 
     private var seenCache: Seen? = null
 
     private suspend fun seen(t: Taste): Seen = seenCache ?: run {
-        val ids = (t.love + t.like + t.faded + t.drop + t.want).toSet()
+        val ids = (t.love + t.like + t.faded + t.drop + t.want + t.because).toSet()
         // Not kept when it failed, so the next row asks again.
         val items = runCatching { limited { emby.shelfByIds(ids) } }.getOrNull() ?: return Seen(ids, emptySet(), emptyMap())
-        Seen(ids, items.mapNotNull(Library::providerKey).toSet(), items.associate { it.Id to it.Name })
+        Seen(ids, items.mapNotNull(Library::providerKey).toSet(), items.associate { it.Id to it.Name },
+            items.filter { it.Type == "Series" }.map { it.Id }.toSet())
             .also { seenCache = it }
     }
 
@@ -703,15 +724,18 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
         ranked.map { it.value }
     }
 
-    private fun homeSpecs(): List<ShelfSpec> {
+    private fun homeSpecs(forLists: Boolean): List<ShelfSpec> {
         val t = taste
         val personal = t?.rows?.map { r -> ShelfSpec("h:${r.key}", r.title, varies = true) { tasteRow(r, t) } }.orEmpty()
         val because = t?.because?.takeIf { it.isNotEmpty() }?.let { list ->
-            val seed = list[LocalDate.now().dayOfYear % list.size]
             var spec: ShelfSpec? = null
-            ShelfSpec("h:because", "لأن عجبك", varies = true) {
-                seen(t).names[seed]?.let { spec?.title = "لأن عجبك $it" }
-                tasteRow(TasteRow("because", "", seeds = listOf(seed)), t)
+            ShelfSpec("h:because", "لأنك تحب", varies = true) {
+                val known = seen(t)
+                val shows = list.filter { it in known.series }
+                if (shows.isEmpty()) return@ShelfSpec emptyList()
+                val seed = shows[LocalDate.now().dayOfYear % shows.size]
+                spec?.title = "لأنك تحب ${known.names[seed]}"
+                tasteRow(TasteRow("because", "", seeds = listOf(seed)), t).filter { it.Type == "Series" }
             }.also { spec = it }
         }
         val general = listOf(
@@ -725,15 +749,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                     (m.await() + s.await()).sortedByDescending(Quality::score)
                 }
             },
-            ShelfSpec("h:top", "الأعلى تقييماً", whole = {
-                val q = mapOf("MinCommunityRating" to 8.0, "MinPremiereDate" to "1990-01-01")
-                val keep = { i: BaseItem -> Quality.passes(i) && Quality.isLatin(i) && !Quality.isKids(i) }
-                coroutineScope {
-                    val m = async { unique(everyTitle(libs().movies, "Movie", q, keep)) }
-                    val s = async { unique(everyTitle(libs().series, "Series", q, keep)) }
-                    m.await() + s.await()
-                }
-            }) {
+            ShelfSpec("h:picks", "مختارات", varies = true) {
+                val history = t?.let { seen(it) } ?: Seen(emptySet(), emptySet(), emptyMap())
                 val l = libs()
                 val q = mapOf(
                     "MinCommunityRating" to 8.0, "MinPremiereDate" to "1990-01-01",
@@ -742,7 +759,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                 coroutineScope {
                     val m = async { query(l.movies, "Movie", q) }
                     val s = async { query(l.series, "Series", q) }
-                    (m.await() + s.await()).sortedByDescending(Quality::score)
+                    (m.await() + s.await()).filter { fresh(it, history) }.shuffled()
                 }
             },
         )
@@ -759,16 +776,14 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                     .filter { it.UserData?.Played != true }
             }
         }
-        val byKey = personal.associateBy { it.key }
-        val list = marvel?.let { w -> ShelfSpec("h:marvel", watchListTitle(w), ordered = true) { watchList(w) } }
-        val news = ShelfSpec("h:news", "ناطر الجديد · نزل شي جديد", ordered = true, maybeEmpty = true) { waitingNews() }
+        if (!forLists) return listOfNotNull(trendingSpec("h:trend", "ترند المسلسلات", "tv"), because) + general
+        val list = marvel?.let { w -> ShelfSpec("h:marvel", "قائمة مارفل", ordered = true) { watchList(w) } }
+        val news = ShelfSpec("h:news", "ناطر الجديد · نزل شي جديد", ordered = true, maybeEmpty = lists.waiting.isEmpty()) { waitingNews() }
         val mine = ShelfSpec("h:mine", "قائمتي", ordered = true, maybeEmpty = lists.mine.isEmpty()) { myList() }
         // One past year's best, movies or series, different on each visit.
         val pastYear = bestOfYear(if (Math.random() < 0.5) "Movie" else "Series", (2020..LocalDate.now().year - 1).random())
-        return listOfNotNull(
-            news, list, mine, trendingSpec("h:trend", "ترند هالأسبوع", "all"), byKey["h:mystery"], because, general[0], byKey["h:zombie"], byKey["h:dark"], want,
-            byKey["h:anime"], pastYear, general[1], faded,
-        ) + personal.filter { it.key !in setOf("h:mystery", "h:zombie", "h:dark", "h:anime") }
+        pastYear.title = "من الأرشيف · ${pastYear.title}"
+        return listOfNotNull(mine, list, want) + personal + listOfNotNull(pastYear, faded, news)
     }
 }
 

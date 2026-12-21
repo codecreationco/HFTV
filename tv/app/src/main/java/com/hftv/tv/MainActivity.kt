@@ -68,7 +68,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             HftvTheme {
                 val nav = remember { Navigator(start) }
-                CompositionLocalProvider(LocalNav provides nav) { AppRoot(nav) }
+                Box(Modifier.fillMaxSize().background(com.hftv.tv.ui.NightFade)) {
+                    CompositionLocalProvider(LocalNav provides nav) { AppRoot(nav) }
+                    if (savedInstanceState == null && start !is Screen.Crash) com.hftv.tv.ui.Opening()
+                }
             }
         }
     }
@@ -99,7 +102,7 @@ private fun AppRoot(nav: Navigator) {
     var leaving by remember { mutableStateOf(false) }
     BackHandler(enabled = nav.stack.size == 1) { leaving = true }
     if (leaving) ExitMenu { leaving = false }
-    Box(Modifier.fillMaxSize().background(Base)) {
+    Box(Modifier.fillMaxSize()) {
         key(entry.id) {
             CompositionLocalProvider(LocalEntry provides entry) {
                 when (val s = entry.screen) {
@@ -115,6 +118,7 @@ private fun AppRoot(nav: Navigator) {
                     is Screen.Player -> PlayerScreen(s.itemId, s.startTicks)
                     is Screen.Crash -> CrashScreen(s.text, nav)
                 }
+                if (entry.screen !is Screen.Player && entry.screen !is Screen.Crash) com.hftv.tv.ui.ScreenFade()
             }
         }
     }

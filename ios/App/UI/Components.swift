@@ -14,7 +14,8 @@ final class ImageCache: @unchecked Sendable {
         if let i = memory.object(forKey: url as NSURL) { return i }
         guard let (data, _) = try? await URLSession.shared.data(from: url), let img = UIImage(data: data) else { return nil }
         let prepared = await img.byPreparingForDisplay() ?? img
-        memory.setObject(prepared, forKey: url as NSURL, cost: data.count)
+        let cost = prepared.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
+        memory.setObject(prepared, forKey: url as NSURL, cost: cost)
         return prepared
     }
 }
@@ -22,20 +23,31 @@ final class ImageCache: @unchecked Sendable {
 struct RemoteImage: View {
     let url: URL?
     var contentMode: ContentMode = .fill
+    var fallback: String? = nil
     @State private var image: UIImage?
+    @State private var failed = false
 
     var body: some View {
         ZStack {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            } else if failed || url == nil {
+                if let fallback {
+                    Text(fallback).font(.plex(15, .medium)).foregroundStyle(Theme.ink).multilineTextAlignment(.center).lineLimit(3).padding(5)
+                } else { Theme.fade }
             } else {
-                Rectangle().fill(Theme.card)
+                Skeleton().breathing()
             }
         }
         .task(id: url) {
-            guard let url else { return }
+            failed = false
+            guard let url else { image = nil; return }
             if let cached = ImageCache.shared.memory.object(forKey: url as NSURL) { image = cached; return }
-            image = await ImageCache.shared.load(url)
+            image = nil
+            let loaded = await ImageCache.shared.load(url)
+            guard !Task.isCancelled else { return }
+            image = loaded
+            failed = loaded == nil
         }
     }
 }
@@ -98,7 +110,7 @@ struct PosterCard: View {
     var body: some View {
         Button { openOrContinue(item, nav: nav, router: router) } label: {
             VStack(alignment: .leading, spacing: 5) {
-                RemoteImage(url: Library.posterUrl(item))
+                RemoteImage(url: Library.posterUrl(item), fallback: item.title)
                     .frame(width: width, height: width * 1.5)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(alignment: .bottom) {
@@ -125,31 +137,143 @@ struct PosterCard: View {
     }
 }
 
-/** A wide card for something in progress: the episode's still and how far the user got. */
+private struct TicketShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path(roundedRect: rect, cornerRadius: 10)
+        let y = rect.maxY - 77
+        p.addEllipse(in: CGRect(x: -8, y: y - 8, width: 16, height: 16))
+        p.addEllipse(in: CGRect(x: rect.maxX - 8, y: y - 8, width: 16, height: 16))
+        return p
+    }
+}
+
+struct TicketSkeleton: View {
+    let width: CGFloat
+    var body: some View {
+        VStack(spacing: 0) {
+            Skeleton(radius: 0).frame(height: width / 1.72)
+            HStack(spacing: 12) {
+                Circle().fill(Theme.bone).frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 10) {
+                    Skeleton().frame(width: 95, height: 10)
+                    Skeleton().frame(width: 65, height: 7)
+                }
+                Spacer()
+                Skeleton().frame(width: 66, height: 30)
+            }.padding(.horizontal, 14).frame(height: 77).background(Theme.surface)
+        }
+        .frame(width: width)
+        .clipShape(TicketShape(), style: FillStyle(eoFill: true))
+    }
+}
+
 struct ThumbCard: View {
     let item: BaseItem
-    var width: CGFloat = 230
+    let width: CGFloat
+    @EnvironmentObject var nav: Nav
+    @EnvironmentObject var router: PlayerRouter
+    @EnvironmentObject var lists: UserLists
+
+    private var title: String { item.seriesName ?? item.title }
+    private var duration: Double { Double(item.runTimeTicks ?? 0) / ticksPerSecond }
+    private var elapsed: Double { duration * Versions.shared.progress(item) }
+    private var chapter: String {
+        if !item.isEpisode { return "فيلم" }
+        return "الموسم \(item.parentIndexNumber ?? 1) · الحلقة \(item.indexNumber ?? 1)"
+    }
+
+    private var artwork: some View {
+        Color.clear.frame(width: width, height: width / 1.72)
+            .overlay { RemoteImage(url: Library.thumbUrl(item), fallback: title) }
+            .clipped()
+            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.52)], startPoint: .center, endPoint: .bottom))
+            .overlay(alignment: .bottomTrailing) {
+                if let logo = Library.logoUrl(item) {
+                    RemoteImage(url: logo, contentMode: .fit, fallback: title)
+                        .frame(width: width * 0.49, height: 58).padding(15)
+                } else {
+                    Text(title).font(.plex(19, .bold)).foregroundStyle(.white).lineLimit(2).padding(15)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if elapsed > 0 { ProgressLine(value: Versions.shared.progress(item)) }
+            }
+    }
+
+    private var barcode: some View {
+        VStack(spacing: 4) {
+            Canvas { context, size in
+                let unit = size.width / 44
+                for n in 0..<44 {
+                    let bar = CGRect(x: CGFloat(n) * unit, y: 0, width: unit * (n % 3 == 0 ? 0.88 : 0.46), height: size.height)
+                    let opacity = Double(n) / 44 < (duration > 0 ? elapsed / duration : 0) ? 0.95 : 0.38
+                    context.fill(Path(bar), with: .color(Theme.onInk.opacity(opacity)))
+                }
+            }.frame(height: 22)
+            Text(duration > 0 ? "\(clock(elapsed)) / \(clock(duration))" : "—")
+                .font(.system(size: 9, weight: .medium, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+        }.frame(width: 81).environment(\.layoutDirection, .leftToRight)
+    }
+
+    private var stub: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "play.fill").font(.system(size: 14)).foregroundStyle(Theme.signal)
+                .frame(width: 36, height: 36).background(Theme.onInk, in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(chapter).font(.plex(14, .medium)).lineLimit(1).minimumScaleFactor(0.78)
+                Text(elapsed > 0 ? "باقي \(Int(ceil((duration - elapsed) / 60))) دقيقة" : "من البداية")
+                    .font(.plex(12)).opacity(0.75)
+            }
+            Spacer(minLength: 0)
+            barcode
+        }
+        .padding(.horizontal, 15).frame(height: 77)
+        .foregroundStyle(Theme.onInk).background(Theme.ivory)
+        .overlay(alignment: .top) {
+            Path { p in p.move(to: .zero); p.addLine(to: CGPoint(x: width, y: 0)) }
+                .stroke(Theme.onInk.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [4, 4])).frame(height: 1)
+        }
+    }
+
+    var body: some View {
+        Button { openOrContinue(item, nav: nav, router: router) } label: {
+            VStack(spacing: 0) { artwork; stub }
+                .frame(width: width)
+                .clipShape(TicketShape(), style: FillStyle(eoFill: true))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title)، \(chapter)")
+        .contextMenu { TitleMenu(item: item, inResume: true) }
+        .overlay(alignment: .topTrailing) {
+            Button { nav.push(item) } label: {
+                Image(systemName: "ellipsis").foregroundStyle(.white)
+                    .frame(width: 34, height: 34).background(.black.opacity(0.52), in: Circle())
+                    .frame(width: 48, height: 48)
+            }.accessibilityLabel("تفاصيل \(title)")
+        }
+    }
+}
+
+struct RankedCard: View {
+    let item: BaseItem
+    let rank: Int
     @EnvironmentObject var nav: Nav
     @EnvironmentObject var router: PlayerRouter
 
     var body: some View {
         Button { openOrContinue(item, nav: nav, router: router) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                RemoteImage(url: Library.thumbUrl(item))
-                    .frame(width: width, height: width * 9 / 16)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(alignment: .bottom) { ProgressLine(value: Versions.shared.progress(item)).padding(8) }
-                    .overlay { Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.9)).shadow(radius: 6) }
-                Text(item.isEpisode ? (item.seriesName ?? item.title) : item.title)
-                    .font(.plex(13, .medium)).foregroundStyle(.white).lineLimit(1)
-                if item.isEpisode {
-                    Text("\(item.episodeLabel) · \(item.title)").font(.plex(11)).foregroundStyle(Theme.faint).lineLimit(1)
+            RemoteImage(url: Library.posterUrl(item), fallback: item.title)
+                .frame(width: 118, height: 177).clipShape(RoundedRectangle(cornerRadius: 8))
+                .frame(width: 156, alignment: .leading)
+                .overlay(alignment: .bottomTrailing) {
+                    Text(String(rank)).font(.system(size: rank < 10 ? 92 : 62, weight: .black)).fontWidth(.compressed)
+                        .foregroundStyle(Theme.ivory).monospacedDigit().offset(y: 9)
                 }
-            }
-            .frame(width: width, alignment: .leading)
         }
         .buttonStyle(.plain)
-        .contextMenu { TitleMenu(item: item, inResume: true) }
+        .accessibilityLabel("\(rank)، \(item.title)")
+        .contextMenu { TitleMenu(item: item) }
     }
 }
 
@@ -159,7 +283,7 @@ struct ProgressLine: View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.25))
-                Capsule().fill(Theme.ivory).frame(width: g.size.width * value)
+                Capsule().fill(Theme.signal).frame(width: g.size.width * value)
             }
         }
         .frame(height: 3)
@@ -170,6 +294,7 @@ struct ProgressLine: View {
 struct RowHeader: View {
     let title: String
     var more: MoreLink? = nil
+    var row: RowLink? = nil
     @EnvironmentObject var nav: Nav
 
     var body: some View {
@@ -177,7 +302,9 @@ struct RowHeader: View {
             Text(title).font(.plex(17, .bold)).foregroundStyle(.white)
             Spacer()
             if let more {
-                Button("عرض الكل") { nav.push(more) }.font(.plex(13)).foregroundStyle(Theme.dim)
+                Button("عرض الكل") { nav.push(more) }.font(.plex(13)).foregroundStyle(Theme.ivory)
+            } else if let row {
+                Button("عرض الكل") { nav.push(row) }.font(.plex(13)).foregroundStyle(Theme.ivory)
             }
         }
         .padding(.horizontal, 16)

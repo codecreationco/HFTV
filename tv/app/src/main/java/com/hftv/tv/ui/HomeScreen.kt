@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -62,9 +63,11 @@ import com.hftv.tv.data.Library
 import com.hftv.tv.data.MoreLink
 import com.hftv.tv.data.Page
 import com.hftv.tv.data.ShelfSpec
+import com.hftv.tv.data.votesLabel
 import com.hftv.tv.data.isContainer
 import com.hftv.tv.data.mixRow
 import com.hftv.tv.data.positionTicks
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -77,11 +80,11 @@ class HomeState {
     var specs by mutableStateOf<List<ShelfSpec>>(emptyList())
     /** Row key → its titles, ranked; filled as each row finishes loading. */
     val shelves = mutableStateMapOf<String, List<BaseItem>>()
-    /** Rows the server is slow with or did not answer for: the rows below show without waiting for them. */
-    val late = mutableStateMapOf<String, Boolean>()
     /** Rows the server never answered for: they give up their place until the page is opened again. */
     val missing = mutableStateMapOf<String, Boolean>()
-    /** "Continue watching" and "next episode" are here, or are taking too long to wait for. */
+    /** Only the first shelves and the next two near the viewport are requested. */
+    var mineIds: Set<String> = emptySet()
+    var waitingIds: Set<String> = emptySet()
     var topReady by mutableStateOf(false)
     private val loading = HashSet<String>()
     var loaded by mutableStateOf(false)
@@ -96,25 +99,26 @@ class HomeState {
      * Fills the rows that are not filled yet. Runs in the app's own scope: opening a title or starting
      * to watch must not cut the loading short. A row the server did not answer for is tried again.
      */
-    fun fillRows(scope: CoroutineScope) {
-        for (spec in specs) {
-            if (spec.key in shelves || !loading.add(spec.key)) continue
-            missing.remove(spec.key)
+    fun fillRows(scope: CoroutineScope, through: Int = 3) {
+        for (spec in specs.take(through)) {
+            if (spec.key in shelves || spec.key in missing || !loading.add(spec.key)) continue
             scope.launch {
-                val slow = launch { delay(10_000); late[spec.key] = true }
                 try {
                     for (wait in longArrayOf(0, 5_000, 20_000, 60_000)) {
                         delay(wait)
                         val ranked = spec.fill()
                         if (ranked != null) {
-                            shelves[spec.key] = if (spec.ordered) ranked else mixRow(ranked)
+                            val mixed = if (spec.ordered) ranked else mixRow(ranked)
+                            // Only move duplicates when a row arrives. A late neighbour must not move focus.
+                            val front = specs.takeWhile { it.key != spec.key }.flatMap { shelves[it.key].orEmpty().take(ROW_FRONT) }
+                                .map(Library::dedupeKey).toSet()
+                            val (again, fresh) = mixed.partition { Library.dedupeKey(it) in front }
+                            shelves[spec.key] = if (spec.ordered) mixed else fresh + again
                             break
                         }
-                        late[spec.key] = true
                     }
                     if (spec.key !in shelves) missing[spec.key] = true
                 } finally {
-                    slow.cancel()
                     loading.remove(spec.key)
                 }
             }
@@ -193,18 +197,32 @@ fun HomeScreen(page: Page = Page.Home) {
         try {
             coroutineScope {
                 if (page == Page.Home) {
-                    launch { app.versions.sync() }
-                    val slow = launch { delay(10_000); st.topReady = true }
-                    val resume = launch { st.resume = app.versions.filterMine(Library.dedupe(app.emby.resume())) }
-                    val next = launch { st.nextUp = app.versions.filterMine(Library.dedupe(app.emby.nextUp())) }
-                    launch { resume.join(); next.join(); slow.cancel(); st.topReady = true }
+                    val sync = launch { app.versions.sync() }
+                    val resume = async { app.emby.resume() }
+                    val next = async { app.emby.nextUp() }
+                    launch {
+                        val current = resume.await()
+                        val following = next.await()
+                        sync.join()
+                        val combined = app.versions.filterMine(Library.dedupe(current + following))
+                        st.resume = combined.distinctBy { it.SeriesId ?: it.Id }
+                        st.nextUp = st.resume.filter { it.Type == "Episode" }
+                        st.topReady = true
+                    }
                 }
-                if (!st.loaded) {
+                if (!st.loaded || page == Page.Lists) {
                     app.lists.load()
-                    st.specs = app.shelves.specs(page)
+                    if (!st.loaded) st.specs = app.shelves.specs(page)
+                    if (page == Page.Lists) {
+                        if (st.mineIds != app.lists.mine.keys) st.shelves.remove("h:mine")
+                        if (st.waitingIds != app.lists.waiting.keys) st.shelves.remove("h:news")
+                        st.mineIds = app.lists.mine.keys.toSet()
+                        st.waitingIds = app.lists.waiting.keys.toSet()
+                    }
                     st.loaded = true
                 }
-                st.fillRows(app.appScope)
+                st.missing.clear()
+                st.fillRows(app.appScope, if (page == Page.Home) 4 else 3)
             }
             st.error = null
         } catch (e: CancellationException) {
@@ -230,40 +248,26 @@ fun HomeScreen(page: Page = Page.Home) {
     // Built only when the data changes, never on a focus move, so the rows don't redraw while browsing.
     val rows by remember {
         derivedStateOf {
-            // Resume entries that are also "next up" only show once.
-            // What the user hid or took off "continue watching" stays out.
             val resume = st.resume.filterNot { it.isHiddenNow() || it.isDismissedNow() }
-            val resumeKeys = resume.map(Library::dedupeKey).toSet()
-            // The other language copy of something in "continue watching" doesn't show either.
-            val resumeTitles = resume.mapNotNull(app.versions::keyOf).toSet()
-            val nextUp = st.nextUp.filter {
-                !it.isHiddenNow() && !it.isDismissedNow() &&
-                    Library.dedupeKey(it) !in resumeKeys && app.versions.keyOf(it)?.let { k -> k in resumeTitles } != true
-            }
-            // Every row has its place from the start: placeholders until its titles come, so nothing jumps.
-            // A title at the front of one row moves behind fresh titles in the rows below it, so a row
-            // waits for those above it, unless the server is late with them.
-            val front = HashSet<String>()
-            var waiting = page == Page.Home && !st.topReady
             buildList {
-                if (waiting) add(HomeRow("resume", "أكمل المشاهدة", emptyList(), landscape = true, loading = true))
+                if (page == Page.Home && !st.topReady)
+                    add(HomeRow("resume", "أكمل المشاهدة", emptyList(), landscape = true, loading = true))
                 else if (resume.isNotEmpty()) add(HomeRow("resume", "أكمل المشاهدة", resume, landscape = true))
-                if (nextUp.isNotEmpty() && !waiting) add(HomeRow("next", "الحلقة التالية", nextUp, landscape = true))
-                if (st.specs.isEmpty()) repeat(3) { add(HomeRow("wait:$it", " ", emptyList(), landscape = false, loading = true)) }
+                if (!st.loaded) repeat(3) {
+                    val trend = page == Page.Home && it == 0
+                    add(HomeRow(if (trend) "h:trend" else "wait:$it", if (trend) "ترند المسلسلات" else " ",
+                        emptyList(), landscape = false, loading = true))
+                }
                 for (spec in st.specs) {
-                    val late = st.late[spec.key] == true
                     val ranked = st.shelves[spec.key]?.filterNot { it.isHiddenNow() }
                     if (ranked?.isEmpty() == true || st.missing[spec.key] == true) continue
-                    if (ranked == null && !late) waiting = true
-                    if (ranked == null || waiting) {
+                    if (ranked == null) {
                         if (!spec.maybeEmpty) add(HomeRow(spec.key, spec.title, emptyList(), landscape = false, loading = true))
                         continue
                     }
-                    val (again, fresh) = ranked.partition { Library.dedupeKey(it) in front }
-                    val shown = (fresh + again).take(ROW_SIZE)
-                    // One that came late does not reorder the rows already on screen below it.
-                    if (!late) shown.take(ROW_FRONT).forEach { front.add(Library.dedupeKey(it)) }
-                    add(HomeRow(spec.key, spec.title, shown, landscape = false, more = spec.more, rest = spec.takeIf { it.hasRest(shown.size) }))
+                    val shown = ranked.take(ROW_SIZE)
+                    add(HomeRow(spec.key, spec.title, shown, landscape = false, more = spec.more,
+                        rest = spec.takeIf { it.more == null }))
                 }
             }
         }
@@ -271,17 +275,36 @@ fun HomeScreen(page: Page = Page.Home) {
 
     LaunchedEffect(rows, st.loaded) {
         val focusKeys = buildList {
-            rows.forEach { r -> r.items.forEach { add("${r.key}:${it.Id}") }; if (r.hasMore) add("${r.key}:more") }
+            rows.forEach { r ->
+                r.items.forEach { add("${r.key}:${it.Id}") }
+                if (r.hasMore) { add("${r.key}:more"); add("${r.key}:all") }
+                if (r.key == "h:picks") add("h:picks:mix")
+            }
             // While the rows load, the tab that was just opened keeps the focus.
-            add(when (page) { Page.Home -> "nav:home"; Page.Series -> "nav:series"; Page.Movies -> "nav:movies"; Page.Anime -> "nav:anime" })
-            addAll(listOf("nav:home", "nav:series", "nav:movies", "nav:anime", "nav:search", "nav:account"))
+            add("nav:${page.name.lowercase()}")
+            addAll(listOf("nav:home", "nav:lists", "nav:series", "nav:movies", "nav:anime", "nav:search", "nav:account"))
         }
-        entry.ensureFocus(focusKeys)
+        if (entry.lastFocused != null && entry.lastFocused !in focusKeys && entry.pendingFocus == null)
+            entry.pendingFocus = focusKeys.first()
+        else entry.ensureFocus(focusKeys)
     }
 
-    Box(Modifier.fillMaxSize().background(Base)) {
+    Box(Modifier.fillMaxSize()) {
         TopNav(nav, page)
         if (st.error == null || rows.any { !it.loading }) Rows(rows, st, column, nav)
+        LaunchedEffect(rows, st.loaded) {
+            if (!st.loaded) return@LaunchedEffect
+            androidx.compose.runtime.snapshotFlow { column.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+                .collect { last ->
+                    val visible = rows.take(last + 1).map { it.key }
+                    val end = st.specs.indexOfLast { it.key in visible }
+                    if (end >= 0) st.fillRows(app.appScope, end + 3)
+                }
+        }
+        if (rows.isEmpty() && st.loaded && st.error == null) {
+            Text(if (page == Page.Lists) "ما عندك عناوين بالقوائم للحين" else "ما لقيت عناوين، جرّب مرة ثانية",
+                color = Soft, modifier = Modifier.align(Alignment.Center))
+        }
         InfoStrip(st)
         st.error?.let {
             Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp, modifier = Modifier.align(Alignment.Center).padding(ScreenPadH))
@@ -297,10 +320,7 @@ private fun BoxScope.TopNav(nav: Navigator, page: Page) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            "HFTV", fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.04.em, color = Ink,
-            modifier = Modifier.padding(start = 12.dp, end = 16.dp),
-        )
+        Wordmark(80.dp, Modifier.padding(start = 12.dp, end = 16.dp))
         // Movies, Series and Anime sit on top of Home: going home is going back, switching between them replaces.
         fun go(to: Page) {
             when {
@@ -311,8 +331,9 @@ private fun BoxScope.TopNav(nav: Navigator, page: Page) {
             }
         }
         NavItem("الرئيسية", "nav:home", selected = page == Page.Home) { go(Page.Home) }
-        NavItem("مسلسلات", "nav:series", selected = page == Page.Series) { go(Page.Series) }
+        NavItem("قوائمي", "nav:lists", selected = page == Page.Lists) { go(Page.Lists) }
         NavItem("أفلام", "nav:movies", selected = page == Page.Movies) { go(Page.Movies) }
+        NavItem("مسلسلات", "nav:series", selected = page == Page.Series) { go(Page.Series) }
         NavItem("أنمي", "nav:anime", selected = page == Page.Anime) { go(Page.Anime) }
         NavItem("بحث", "nav:search", glyph = true) { nav.push(Screen.Search) }
         Spacer(Modifier.weight(1f))
@@ -350,8 +371,8 @@ private fun NavItem(label: String, key: String, selected: Boolean = false, glyph
                 Text(label, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
             }
             Box(
-                Modifier.padding(top = 3.dp).size(3.dp)
-                    .background(if (selected) Ink else Color.Transparent, CircleShape)
+                Modifier.padding(top = 3.dp).size(24.dp, 2.dp)
+                    .background(if (selected) Signal else Color.Transparent)
             )
         }
     }
@@ -360,32 +381,42 @@ private fun NavItem(label: String, key: String, selected: Boolean = false, glyph
 /** One line about the focused title: what it is, and why it is suggested. */
 @Composable
 private fun BoxScope.InfoStrip(st: HomeState) {
-    val item = st.focused ?: return
+    val item = st.focused ?: run {
+        if (!st.loaded || !st.topReady && st.specs.any { it.key == "h:fresh" }) {
+            BoneBlock(Modifier.align(Alignment.BottomStart).padding(ScreenPadH, 12.dp).size(250.dp, 9.dp), rememberPulse())
+        }
+        return
+    }
     val reason = HftvApp.instance.shelves.reasons[item.Id]
     val meta = buildList {
         if (item.Type == "Episode") add("${episodeTag(item)} · ${item.Name}")
         if (item.Genres.isNotEmpty()) add(item.Genres.take(3).joinToString("، "))
         if (item.Type == "Series") item.ChildCount?.let { add(if (it == 1) "موسم واحد" else "$it مواسم") }
-        item.OfficialRating?.let { add(it) }
+        item.ProductionYear?.let { add(it.toString()) }
+        shownRating(item)?.let { rating ->
+            val votes = HftvApp.instance.catalog.entry(item.SeriesId ?: item.Id)?.votes ?: 0
+            add(if (votes > 0) "\u2066$rating (${votesLabel(votes)} votes)\u2069" else rating)
+        }
     }
     Row(
         Modifier.align(Alignment.BottomStart).fillMaxWidth().height(StripHeight)
-            .background(Base).padding(horizontal = ScreenPadH),
+            .background(Color(0xFF101925)).padding(horizontal = ScreenPadH),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             item.SeriesName ?: item.Name, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 205.dp),
         )
-        Text(meta.joinToString("  ·  "), fontSize = 11.5.sp, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(meta.joinToString("  ·  "), fontSize = 11.5.sp, color = Soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (reason != null) {
             Text(
                 reason, fontSize = 11.5.sp, color = Ink, maxLines = 1,
-                modifier = Modifier.background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
+                modifier = Modifier.widthIn(max = 220.dp).background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
+        if (st.currentRow == "resume") Text("OK  متابعة    ·    ضغط مطوّل للتفاصيل", fontSize = 11.sp, color = Soft)
     }
 }
 
@@ -425,7 +456,7 @@ fun PlayGlyph(color: Color = androidx.tv.material3.LocalContentColor.current) {
 
 /** Faint cards that breathe slowly while a row loads. The remote passes over them. */
 @Composable
-private fun PlaceholderRow(landscape: Boolean) {
+private fun PlaceholderRow(landscape: Boolean, ranked: Boolean) {
     val pulse = rememberPulse()
     LazyRow(
         contentPadding = PaddingValues(horizontal = ScreenPadH, vertical = 9.dp),
@@ -433,7 +464,13 @@ private fun PlaceholderRow(landscape: Boolean) {
         userScrollEnabled = false,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        items(if (landscape) 5 else 10) { if (landscape) ThumbPlaceholder(pulse, 186.dp) else PosterPlaceholder(pulse, 90.dp) }
+        items(if (landscape) 4 else 10) {
+            when {
+                landscape -> TicketSkeleton(pulse)
+                ranked -> Box(Modifier.width(122.dp)) { BoneBlock(Modifier.size(90.dp, 135.dp), pulse) }
+                else -> PosterPlaceholder(pulse, 110.dp)
+            }
+        }
     }
 }
 
@@ -467,46 +504,72 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
         ) {
             items(rows, key = { it.key }) { row ->
                 CompositionLocalProvider(LocalBringIntoViewSpec provides defaultSpec) {
+                    val showAll: () -> Unit = {
+                        val m = row.more
+                        if (m == null) row.rest?.let { nav.push(Screen.Row(it)) }
+                        else scope.launch {
+                            val lib = m.library?.let { runCatching { HftvApp.instance.shelves.libraryId(it) }.getOrNull() }
+                            nav.push(Screen.Library(lib, m.title, m.collectionType, genres = m.genres))
+                        }
+                    }
                     val state = rememberInEntry("row:${row.key}") { LazyListState() }
-                    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                        Text(
-                            row.title, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                            color = if (st.currentRow == row.key) Ink else Ink.copy(alpha = 0.8f),
-                            modifier = Modifier.padding(start = ScreenPadH, bottom = 2.dp),
-                        )
-                        if (row.loading) PlaceholderRow(row.landscape)
+                    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                        Row(Modifier.fillMaxWidth().height(24.dp).padding(horizontal = ScreenPadH),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            PlayGlyph(Signal)
+                            if (row.title.isBlank()) BoneBlock(Modifier.size(140.dp, 11.dp), rememberPulse())
+                            else Text(row.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 600.dp))
+                            Spacer(Modifier.weight(1f))
+                            if (row.landscape && !row.loading) {
+                                val n = row.items.indexOfFirst { it.Id == st.focused?.Id }.coerceAtLeast(0) + 1
+                                Text("\u2066$n  /  ${row.items.size}\u2069", fontSize = 11.sp, color = Soft)
+                            }
+                            if (row.key == "h:picks" && !row.loading) {
+                                RowAction("بدّلها", "h:picks:mix") {
+                                    st.shelves[row.key] = st.shelves[row.key].orEmpty().shuffled()
+                                    scope.launch { state.scrollToItem(0) }
+                                }
+                            }
+                            if (row.hasMore) RowAction("عرض الكل", "${row.key}:all", showAll)
+                        }
+                        if (row.loading) PlaceholderRow(row.landscape, row.key == "h:trend")
                         else LazyRow(
                             state = state,
                             contentPadding = PaddingValues(horizontal = ScreenPadH, vertical = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxWidth().focusRestorer(),
                         ) {
-                            itemsIndexed(row.items, key = { _, it -> it.Id }) { _, item ->
+                            itemsIndexed(row.items, key = { _, it -> it.Id }) { index, item ->
                                 val key = "${row.key}:${item.Id}"
                                 val focus = { st.focused = item; st.currentRow = row.key }
                                 if (row.landscape) {
                                     // Continue watching: one press plays from where it stopped.
-                                    ThumbCard(
-                                        item, key, { nav.push(Screen.Player(item.Id)) },
-                                        width = 186.dp, onLongClick = { menu = item to true }, onFocus = focus,
-                                    )
+                                    TicketCard(item, key, { nav.push(Screen.Player(item.Id)) },
+                                        onLongClick = { menu = item to true }, onFocus = focus)
+                                } else if (row.key == "h:trend") {
+                                    RankedCard(item, index + 1, key, { openOrContinue(nav, item, st.nextUp, scope) },
+                                        onLongClick = { menu = item to false }, onFocus = focus)
                                 } else {
                                     PosterCard(
                                         item, key, { openOrContinue(nav, item, st.nextUp, scope) },
-                                        width = 90.dp, onLongClick = { menu = item to false }, onFocus = focus, meta = true,
+                                        width = 110.dp, onLongClick = { menu = item to false }, onFocus = focus, meta = true,
+                                        badge = when {
+                                            row.key == "h:marvel" -> {
+                                                val watched = item.UserData?.Played == true ||
+                                                    HftvApp.instance.shelves.reasons[item.Id]?.contains("✓ شفته") == true
+                                                "${index + 1}" + if (watched) "  ✓ شفته" else ""
+                                            }
+                                            ":recent:" in row.key -> HftvApp.instance.catalog.entry(item.Id)?.votes?.let { "${votesLabel(it)} votes" }
+                                            else -> null
+                                        },
                                     )
                                 }
                             }
                             if (row.hasMore) {
                                 item(key = "${row.key}:more") {
-                                    MoreCard("${row.key}:more", "عرض الكل", width = 90.dp, onFocus = { st.currentRow = row.key }) {
-                                        val m = row.more
-                                        if (m == null) row.rest?.let { nav.push(Screen.Row(it)) }
-                                        else scope.launch {
-                                            val lib = m.library?.let { runCatching { HftvApp.instance.shelves.libraryId(it) }.getOrNull() }
-                                            nav.push(Screen.Library(lib, m.title, m.collectionType, genres = m.genres))
-                                        }
-                                    }
+                                    MoreCard("${row.key}:more", "عرض الكل", width = 90.dp,
+                                        onFocus = { st.currentRow = row.key }, onClick = showAll)
                                 }
                             }
                         }
@@ -515,4 +578,14 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
             }
         }
     }
+}
+
+@Composable
+private fun RowAction(label: String, key: String, action: () -> Unit) {
+    Surface(
+        onClick = action, modifier = Modifier.focusKey(key),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, contentColor = Soft,
+            focusedContainerColor = Signal, focusedContentColor = OnInk),
+    ) { Text(label, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) }
 }

@@ -31,19 +31,19 @@ struct SearchView: View {
             bar
             if custom && catalog.state != .ready {
                 preparing
-            } else if results.isEmpty && !searching && (custom || term.count >= 2) {
+            } else if results.isEmpty && !searching && answered == query && (custom || term.count >= 2) {
                 Text("ما لقيت شي").font(.plex(14)).foregroundStyle(Theme.dim).padding(40)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 18) {
-                ForEach(results) { item in
+                ForEach(searching ? [] : results) { item in
                     PosterCard(item: item, width: 104)
                         .onAppear { if custom && item.id == results.last?.id { Task { await more() } } }
                 }
             }
             .padding(16)
-            if searching || loadingMore { ProgressView().tint(.white).padding(20) }
+            if searching || loadingMore { GridSkeleton(count: loadingMore ? 3 : 12) }
         }
-        .background(Theme.base)
+        .background(ScreenBackground())
         .navigationTitle("بحث")
         .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "فلم، مسلسل…")
         .task(id: query) { await search() }
@@ -96,7 +96,7 @@ struct SearchView: View {
                 Text("ما قدرت أجهّز قائمة المكتبة").font(.plex(14)).foregroundStyle(Theme.dim)
                 PillButton(title: "جرّب مرة ثانية", icon: "arrow.clockwise") { Task { await catalog.prepare() } }
             } else {
-                ProgressView().tint(.white)
+                GridSkeleton(count: 6)
                 Text("أجهّز قائمة المكتبة والتقييمات، أول مرة تاخذ شوي").font(.plex(13)).foregroundStyle(Theme.dim)
             }
         }
@@ -107,10 +107,11 @@ struct SearchView: View {
 
     private func search() async {
         let asked = query
-        if asked == answered { return }
+        if asked == answered { searching = false; return }
+        answered = nil
         let term = asked.text
         if custom {
-            guard catalog.state == .ready else { results = []; found = []; return }
+            guard catalog.state == .ready else { results = []; found = []; searching = false; return }
             searching = true
             try? await Task.sleep(nanoseconds: 250_000_000)
             if Task.isCancelled { return }
@@ -223,6 +224,9 @@ struct FilterSheet: View {
                     years
                 }
                 .padding(.horizontal, 18).padding(.vertical, 10)
+            }
+            if count == nil && catalog.state != .failed {
+                Skeleton().frame(width: 118, height: 8).breathing()
             }
             PillButton(title: count.map { "اعرض \($0) نتيجة" } ?? "اعرض النتائج", primary: true) { dismiss() }
                 .padding(.horizontal, 18).padding(.vertical, 12)

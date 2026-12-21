@@ -1,5 +1,19 @@
 package com.hftv.tv.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -64,7 +78,7 @@ import com.hftv.tv.data.progress
 val ScreenPadH = 48.dp
 val ScreenPadV = 27.dp
 val Muted = Soft
-val CardBg = Color(0xFF1C1D22)
+val CardBg = Color(0xFF182331)
 
 /** Remembers focus for this key and takes focus back when the screen asks for it. */
 @Composable
@@ -85,24 +99,24 @@ fun Modifier.focusKey(key: String): Modifier {
 
 @Composable
 fun ItemImage(url: String?, fallback: String, modifier: Modifier = Modifier.fillMaxSize()) {
-    Box(modifier.background(CardBg), contentAlignment = Alignment.Center) {
-        Text(
-            fallback, style = MaterialTheme.typography.bodySmall, color = Faint,
-            textAlign = TextAlign.Center, maxLines = 3, modifier = Modifier.padding(8.dp),
-        )
-        if (url != null) {
-            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    var pending by remember(url) { mutableStateOf(url != null) }
+    var failed by remember(url) { mutableStateOf(url == null) }
+    Box(modifier.background(if (pending) Bone else CardBg), contentAlignment = Alignment.Center) {
+        if (failed) {
+            Text(fallback, style = MaterialTheme.typography.bodySmall, color = Soft,
+                textAlign = TextAlign.Center, maxLines = 3, modifier = Modifier.padding(8.dp))
+        } else {
+            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(), onSuccess = { pending = false },
+                onError = { pending = false; failed = true })
         }
     }
 }
 
-private val cardRadius = 12.dp
+private val cardRadius = 8.dp
 private val cardShape = RoundedCornerShape(cardRadius)
 
-/**
- * A card that lifts when focused: grows a little, gets a thin ivory ring set off from its edge, and the
- * cards around it stay slightly dimmed. [onFocus] lets a screen react (the home hero follows focus).
- */
+/** Subtle lift and a blue ring; focus stays on the actual card. */
 @Composable
 private fun FocusCard(
     key: String, onClick: () -> Unit, onLongClick: (() -> Unit)?, modifier: Modifier,
@@ -111,7 +125,7 @@ private fun FocusCard(
     content: @Composable () -> Unit,
 ) {
     val focused by source.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.08f else 1f, tween(260), label = "cardScale")
+    val scale by animateFloatAsState(if (focused) 1.014f else 1f, tween(125), label = "cardScale")
     Card(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -123,7 +137,7 @@ private fun FocusCard(
                     val gap = 3.5.dp.toPx()
                     val w = 2.dp.toPx()
                     drawRoundRect(
-                        Ink.copy(alpha = 0.92f), topLeft = Offset(-gap, -gap),
+                        Signal, topLeft = Offset(-gap, -gap),
                         size = Size(size.width + 2 * gap, size.height + 2 * gap),
                         cornerRadius = CornerRadius(cardRadius.toPx() + gap), style = Stroke(w),
                     )
@@ -140,7 +154,7 @@ private fun FocusCard(
     ) {
         Box {
             content()
-            if (!focused) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.18f)))
+            if (!focused) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.07f)))
         }
     }
 }
@@ -177,7 +191,7 @@ fun PosterCard(
     item: BaseItem, key: String, onClick: () -> Unit, width: Dp? = 111.dp,
     onLongClick: (() -> Unit)? = null, onFocus: (() -> Unit)? = null, nameOnFocus: Boolean = false,
     /** Year and rating under the name. */
-    meta: Boolean = false,
+    meta: Boolean = false, badge: String? = null,
 ) {
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
@@ -186,6 +200,8 @@ fun PosterCard(
             Box(Modifier.fillMaxSize()) {
                 ItemImage(Library.posterUrl(item), item.Name)
                 ProgressLine(item.shownProgress, Modifier.align(Alignment.BottomCenter).padding(6.dp))
+                if (badge != null) Text(badge, fontSize = 10.sp, color = OnInk, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(5.dp).background(Ivory, cardShape).padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
         Spacer(Modifier.height(if (meta) 7.dp else 9.dp))
@@ -214,9 +230,9 @@ fun rememberPulse(): State<Float> =
 /** Where a [PosterCard] with its year and rating will be: exactly as tall, so nothing moves when it comes. */
 @Composable
 fun PosterPlaceholder(pulse: State<Float>, width: Dp? = 111.dp) {
-    val bar = Color.White.copy(alpha = 0.07f)
+    val bar = BoneLine
     Column((if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).graphicsLayer { alpha = pulse.value }) {
-        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Color.White.copy(alpha = 0.09f), cardShape))
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Bone, cardShape))
         Spacer(Modifier.height(7.dp))
         Box(contentAlignment = Alignment.CenterStart) {
             Text("", fontSize = 11.5.sp, maxLines = 1)
@@ -234,8 +250,115 @@ fun PosterPlaceholder(pulse: State<Float>, width: Dp? = 111.dp) {
 fun ThumbPlaceholder(pulse: State<Float>, width: Dp = 210.dp) {
     Box(
         Modifier.width(width).aspectRatio(16f / 9f).graphicsLayer { alpha = pulse.value }
-            .background(Color.White.copy(alpha = 0.09f), cardShape)
+            .background(Bone, cardShape)
     )
+}
+
+private val Stub = 62.dp
+val TicketWidth = 274.dp
+private val TicketHeight = TicketWidth / 1.88f + Stub
+
+@Composable
+fun TicketSkeleton(pulse: State<Float>) {
+    Column(Modifier.width(TicketWidth).height(TicketHeight).clip(cardShape)
+        .graphicsLayer { alpha = pulse.value }.background(Bone)) {
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().height(Stub).background(CardBg).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            Spacer(Modifier.size(30.dp).background(BoneLine, CircleShape))
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Spacer(Modifier.size(91.dp, 8.dp).background(BoneLine))
+                Spacer(Modifier.size(64.dp, 6.dp).background(Bone))
+            }
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.size(61.dp, 24.dp).background(Bone))
+        }
+    }
+}
+
+@Composable
+fun TitleArt(item: BaseItem, modifier: Modifier) {
+    val url = Library.logoUrl(item)
+    var failed by remember(url) { mutableStateOf(url == null) }
+    var loading by remember(url) { mutableStateOf(url != null) }
+    Box(modifier, contentAlignment = Alignment.BottomStart) {
+        if (failed) Text(item.SeriesName ?: item.Name, fontSize = 20.sp, lineHeight = 23.sp,
+            fontWeight = FontWeight.Bold, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        else {
+            if (loading) Spacer(Modifier.fillMaxWidth(.65f).height(17.dp).background(BoneLine.copy(.58f), cardShape))
+            AsyncImage(model = url, contentDescription = item.SeriesName ?: item.Name, contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomStart, modifier = Modifier.fillMaxSize(),
+                onSuccess = { loading = false }, onError = { failed = true })
+        }
+    }
+}
+
+@Composable
+fun TicketCard(item: BaseItem, key: String, onClick: () -> Unit, onLongClick: () -> Unit, onFocus: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val print = if (focused) OnInk else Ink
+    val progress = item.shownProgress
+    val seconds = (item.RunTimeTicks ?: 0L) / 10_000_000L
+    val elapsed = (seconds * progress).toLong()
+    fun stamp(t: Long) = if (t >= 3600) "%d:%02d:%02d".format(Locale.US, t / 3600, t / 60 % 60, t % 60)
+        else "%02d:%02d".format(Locale.US, t / 60, t % 60)
+    FocusCard(key, onClick, onLongClick, Modifier.width(TicketWidth).height(TicketHeight), onFocus, source) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                ItemImage(Library.thumbUrl(item), item.SeriesName ?: item.Name)
+                Spacer(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.52f)))))
+                TitleArt(item, Modifier.align(AbsoluteAlignment.BottomLeft).padding(start = 12.dp, end = 12.dp, bottom = 14.dp).size(142.dp, 48.dp))
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    ProgressLine(progress, Modifier.align(Alignment.BottomCenter))
+                }
+            }
+            Row(Modifier.fillMaxWidth().height(Stub).background(if (focused) Ivory else CardBg)
+                .drawBehind {
+                    val r = 6.dp.toPx()
+                    drawCircle(Base, r, Offset.Zero)
+                    drawCircle(Base, r, Offset(size.width, 0f))
+                    drawLine(print.copy(.28f), Offset(r, 0f), Offset(size.width - r, 0f),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(r / 2, r / 2)))
+                }.padding(horizontal = 13.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Box(Modifier.size(31.dp).background(if (focused) OnInk else Ivory, CircleShape), contentAlignment = Alignment.Center) {
+                    PlayGlyph(if (focused) Signal else OnInk)
+                }
+                Column(Modifier.weight(1f)) {
+                    val label = if (item.Type == "Episode") "الموسم ${item.ParentIndexNumber ?: 1} · الحلقة ${item.IndexNumber ?: "—"}" else "فيلم"
+                    Text(label, color = print, fontWeight = FontWeight.Medium, fontSize = 11.5.sp, lineHeight = 16.sp, maxLines = 1)
+                    Text(if (progress > 0 && seconds > 0) "باقي ${(seconds - elapsed + 59) / 60} دقيقة" else "من البداية",
+                        color = print.copy(.74f), fontSize = 10.5.sp, lineHeight = 16.sp, maxLines = 1)
+                }
+                Column(Modifier.width(74.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(18.dp)) {
+                        val unit = size.width / 44
+                        repeat(44) { i ->
+                            drawRect(print.copy(if (i < progress * 44) .95f else .38f), Offset(i * unit, 0f),
+                                Size(unit * (if (i % 3 == 0) .88f else .46f), size.height))
+                        }
+                    }
+                    Text(if (seconds > 0) "\u2066${stamp(elapsed)} / ${stamp(seconds)}\u2069" else "—",
+                        color = print, fontSize = 8.sp, lineHeight = 13.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RankedCard(item: BaseItem, rank: Int, key: String, onClick: () -> Unit, onLongClick: () -> Unit, onFocus: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    Box(Modifier.width(122.dp)) {
+        FocusCard(key, onClick, onLongClick, Modifier.width(90.dp).height(135.dp), onFocus, source) {
+            ItemImage(Library.posterUrl(item), item.Name)
+        }
+        Text("$rank", fontSize = if (rank < 10) 78.sp else 53.sp, fontWeight = FontWeight.Black,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, letterSpacing = (-3).sp,
+            color = if (focused) Signal else Ivory, modifier = Modifier.align(AbsoluteAlignment.BottomLeft))
+    }
 }
 
 /** 16:9 card with the title over the picture, for "continue watching" and episodes. */

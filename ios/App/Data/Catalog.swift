@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 /** Where a title comes from. Anime is a kind of its own, so it has no place here. */
 enum Region: Int, Codable, CaseIterable, Identifiable {
@@ -130,9 +131,19 @@ final class Catalog: ObservableObject {
     private var working = false
 
     func entry(_ id: String) -> CatalogEntry? { index[id].map { entries[$0] } }
+    /// Only the two IMDb rows need the full index. Other shelves can appear immediately.
+    func rankingEntries() async -> [CatalogEntry] {
+        if entries.isEmpty && !working { await prepare() }
+        if entries.isEmpty && working {
+            for await phase in $state.values {
+                if phase == .ready || phase == .failed || Task.isCancelled { break }
+            }
+        }
+        return entries
+    }
 
     /** Loads what is saved, then refreshes it when it is old. Safe to call often. */
-    func prepare() async {
+    func prepare(background: Bool = false) async {
         guard !working, let user = Emby.shared.session?.userId else { return }
         working = true
         defer { working = false }
@@ -140,11 +151,20 @@ final class Catalog: ObservableObject {
             state = .loading
             if let saved = await CatalogBuilder.load(user: user) { show(saved.entries) }
         }
-        guard CatalogBuilder.isOld(user: user) else { return }
+        guard entries.isEmpty || CatalogBuilder.isOld(user: user) else { return }
+        // Read local ratings during the launch animation. Let active rows get the network first.
+        if background {
+            try? await Task.sleep(for: .seconds(4))
+            guard Emby.shared.session?.userId == user, !Task.isCancelled else {
+                if entries.isEmpty { state = .failed }
+                return
+            }
+        }
         if entries.isEmpty { state = .loading }
         do {
             let fresh = try await CatalogBuilder.build(user: user)
             if Emby.shared.session?.userId == user { show(fresh) }
+            else if entries.isEmpty { state = .failed }
         } catch {
             if entries.isEmpty { state = .failed }
         }

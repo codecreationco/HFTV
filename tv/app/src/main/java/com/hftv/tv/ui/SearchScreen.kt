@@ -186,7 +186,7 @@ fun SearchScreen() {
     LaunchedEffect(Unit) { entry.ensureFocus(listOf("key:${keys.rows[0][0]}") + st.results.map { "res:${it.Id}" } + listOf("key:ime", "key:custom", "key:order")) }
 
     Row(
-        Modifier.fillMaxSize().background(Base).padding(horizontal = ScreenPadH),
+        Modifier.fillMaxSize().padding(horizontal = ScreenPadH),
         horizontalArrangement = Arrangement.spacedBy(26.dp),
     ) {
         Column(Modifier.width(286.dp).padding(top = ScreenPadV), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -249,7 +249,10 @@ fun SearchScreen() {
                 st.answered == query && st.results.isEmpty() -> "ما لقيت شي"
                 else -> null
             }
-            if (note != null && (st.results.isEmpty() || st.failed)) {
+            val waiting = !st.failed && catalog.state.let { ready || it != Catalog.State.Failed } &&
+                (filter != null || term.length >= 2) && (st.answered != query || !ready)
+            val pulse = if (waiting) rememberPulse() else null
+            if (note != null && !waiting && (st.results.isEmpty() || st.failed)) {
                 Text(note, color = Soft, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
             } else key(st.grid) { LazyVerticalGrid(
                 columns = GridCells.Fixed(5),
@@ -259,12 +262,17 @@ fun SearchScreen() {
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                if (st.found.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "count") {
+                if (waiting && !ready && note != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(note, color = Soft, fontSize = 12.sp)
+                }
+                if (!waiting && st.found.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "count") {
                     Text("${"%,d".format(Locale.US, st.found.size)} نتيجة", fontSize = 12.sp, color = Soft)
                 }
-                items(st.results, key = { it.Id }) { item ->
+                if (!waiting) items(st.results, key = { it.Id }) { item ->
                     PosterCard(item, "res:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { menu = item })
                 }
+                if (pulse != null) items(15, key = { "pending:$it" }) { PosterPlaceholder(pulse, null) }
+                else if (st.read < st.found.size) items(5, key = { "next:$it" }) { PosterPlaceholder(rememberPulse(), null) }
             } }
         }
     }

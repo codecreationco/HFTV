@@ -8,10 +8,27 @@ struct MyListView: View {
     @State private var waitingItems: [BaseItem] = []
     @State private var news: [String: News] = [:]
     @State private var loading = true
+    @StateObject private var model = BrowseModel(page: .lists)
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 10) {
+                    RowHeader(title: "قائمتي", row: mine.isEmpty ? nil : RowLink(title: "قائمتي", items: mine))
+                    if loading && mine.isEmpty { RowSkeleton() }
+                    else if mine.allSatisfy({ lists.isHidden($0) }) {
+                        Text("اضغط مطوّل على أي فلم أو مسلسل، أو زر «قائمتي» بصفحته، ويطلع هني.")
+                            .font(.plex(13)).foregroundStyle(Theme.dim).padding(.horizontal, 16)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 12) {
+                                ForEach(mine.filter { !lists.isHidden($0) }) { PosterCard(item: $0) }
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                }
+                BrowseRows(model: model)
+                if loading && waitingItems.isEmpty && !lists.waiting.isEmpty { RowSkeleton() }
                 if !news.isEmpty {
                     section("نزل جديد") {
                         ForEach(waitingItems.filter { news[$0.id] != nil && !lists.isHidden($0) }) { PosterCard(item: $0, badge: news[$0.id]?.label) }
@@ -23,24 +40,15 @@ struct MyListView: View {
                         ForEach(quiet) { PosterCard(item: $0) }
                     }
                 }
-                VStack(alignment: .leading, spacing: 10) {
-                    RowHeader(title: "ودّي أشوفه")
-                    if mine.isEmpty && !loading {
-                        Text("اضغط مطوّل على أي فلم أو مسلسل، أو زر «قائمتي» بصفحته، ويطلع هني.")
-                            .font(.plex(13)).foregroundStyle(Theme.dim).padding(.horizontal, 16)
-                    }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 12)], spacing: 18) {
-                        ForEach(mine.filter { !lists.isHidden($0) }) { PosterCard(item: $0, width: 104) }
-                    }
-                    .padding(.horizontal, 16)
-                }
             }
             .padding(.vertical, 12)
         }
-        .background(Theme.base)
-        .navigationTitle("قائمتي")
+        .background(ScreenBackground())
+        .navigationTitle("قوائمي")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .topBarLeading) { Wordmark().frame(width: 96) }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if let s = Emby.shared.session { Text(s.userName) }
                     Button(role: .destructive, action: onLogout) { Label("تسجيل خروج", systemImage: "rectangle.portrait.and.arrow.right") }
@@ -61,10 +69,13 @@ struct MyListView: View {
     }
 
     private func reload(force: Bool = false) async {
-        await lists.load(force: force)
+        await model.prepare(force: force)
+        guard !Task.isCancelled else { return }
+        await model.retryFailed()
         let p = lists.personal
         let ids = p.mine.map(\.id)
         let found = Dictionary(((try? await Emby.shared.byIds(ids)) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard !Task.isCancelled else { return }
         mine = ids.compactMap { found[$0] }.filter { !$0.played }
         let w = p.waiting
         let ws = Dictionary(((try? await Emby.shared.byIds(w.map(\.id))) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -78,6 +89,7 @@ struct MyListView: View {
                 Shelves.shared.jumpTo[id] = nil
             }
         }
+        guard !Task.isCancelled else { return }
         news = n
         loading = false
         // A series that has ended and has nothing new left: no need to wait for it any more.

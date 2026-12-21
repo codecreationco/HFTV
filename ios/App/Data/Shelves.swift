@@ -1,7 +1,6 @@
 import Foundation
 
-/** The three browse pages. Home is personal; Movies and Series are the same for everyone. */
-enum Page: String { case home, movies, series }
+enum Page: String { case home, lists, movies, series }
 
 /** Where a row's "عرض الكل" goes: the full grid of that genre. */
 struct MoreLink: Hashable {
@@ -156,7 +155,8 @@ final class Shelves: @unchecked Sendable {
     func specs(_ page: Page) -> [ShelfSpec] {
         personal = UserLists.shared.personal
         switch page {
-        case .home: return homeSpecs()
+        case .home: return homeSpecs(forLists: false)
+        case .lists: return homeSpecs(forLists: true)
         case .movies: return movieSpecs()
         case .series: return seriesSpecs()
         }
@@ -229,7 +229,41 @@ final class Shelves: @unchecked Sendable {
         return out + years
     }
 
-    // ---------------------------------------------------------------- movies
+    private func discover(_ type: String, _ new: ShelfSpec, _ rest: [ShelfSpec]) -> [ShelfSpec] {
+        let movies = type == "Movie"
+        let keys = ["mystery", "horror", "scifi"].map { (movies ? "m:" : "s:") + $0 }
+        let other = rest.filter { !keys.contains($0.key) }
+        let trend = movies ? trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie")
+                           : trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv")
+        func recent(votes: Bool) -> ShelfSpec {
+            let label = votes ? "الأكثر تصويتًا" : "الأعلى تقييمًا"
+            return ShelfSpec(key: "\(type):recent:\(votes)", title: label + " · آخر 5 سنوات", ordered: true) { [self] in
+                let entries = await Catalog.shared.rankingEntries()
+                let year = thisYear
+                let candidates = entries.filter {
+                    $0.year >= year - 4 && $0.year <= year && $0.isSeries != movies &&
+                    !$0.anime && !$0.dubbed && ($0.score ?? 0) >= 7
+                }
+                let sorted = candidates.sorted { a, b in
+                    let av = a.votes ?? 0, bv = b.votes ?? 0
+                    let ar = a.score ?? 0, br = b.score ?? 0
+                    if votes { return av == bv ? ar > br : av > bv }
+                    return ar == br ? av > bv : ar > br
+                }
+                let ids = sorted.prefix(160).map(\.id)
+                let got = await items(ids)
+                let found = Dictionary(got.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                return unique(ids.compactMap { found[$0] }).filter { Quality.allowedPath($0) && Shelves.general($0) }
+            }
+        }
+        let lead: [ShelfSpec?] = [
+            rest.first { $0.key == keys[0] }, recent(votes: true),
+            rest.first { $0.key == keys[1] }, new,
+            rest.first { $0.key == keys[2] }, recent(votes: false),
+            trend, bestOfYear(type, thisYear)
+        ]
+        return lead.compactMap { $0 } + withYears(other, type)
+    }
 
     private func movieSpecs() -> [ShelfSpec] {
         func g(_ key: String, _ title: String, _ genres: String) -> ShelfSpec {
@@ -265,8 +299,7 @@ final class Shelves: @unchecked Sendable {
                     .sorted { Shelves.classicScore($0) > Shelves.classicScore($1) }
             },
         ]
-        return [new, trendingSpec("m:trend", "ترند الأفلام هالأسبوع", "movie"), bestOfYear("Movie", thisYear)].compactMap { $0 }
-            + withYears(rest, "Movie")
+        return discover("Movie", new, rest)
     }
 
     // ---------------------------------------------------------------- series
@@ -318,13 +351,12 @@ final class Shelves: @unchecked Sendable {
                 ], keep: { i in Quality.passes(i) && !Quality.isKids(i) && !i.genreList.contains("Sport") }))
             },
         ]
-        return [trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv"), new, bestOfYear("Series", thisYear)].compactMap { $0 }
-            + withYears(rest, "Series")
+        return discover("Series", new, rest)
     }
 
     // ---------------------------------------------------------------- home (personal)
 
-    private struct Seen { var ids: Set<String>; var keys: Set<String>; var names: [String: String] }
+    private struct Seen { var ids: Set<String>; var keys: Set<String>; var names: [String: String]; var series: Set<String> = [] }
     private var _seen: Seen?
     private var seenCache: Seen? {
         get { cacheLock.lock(); defer { cacheLock.unlock() }; return _seen }
@@ -333,10 +365,12 @@ final class Shelves: @unchecked Sendable {
 
     private func seen(_ t: Taste) async -> Seen {
         if let s = seenCache { return s }
-        let ids = t.allSeen
+        let ids = t.allSeen.union(t.because ?? [])
         // Not kept when it failed, so the next row asks again.
         guard let xs = try? await limited({ try await self.emby.byIds(Array(ids)) }) else { return Seen(ids: ids, keys: [], names: [:]) }
-        let s = Seen(ids: ids, keys: Set(xs.compactMap(Library.providerKey)), names: Dictionary(xs.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }))
+        let s = Seen(ids: ids, keys: Set(xs.compactMap(Library.providerKey)),
+                     names: Dictionary(xs.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }),
+                     series: Set(xs.filter(\.isSeries).map(\.id)))
         seenCache = s
         return s
     }
@@ -393,7 +427,7 @@ final class Shelves: @unchecked Sendable {
         return ranked.map(\.1)
     }
 
-    /** The list in its own order, without what is finished (marked done on the list page, or played). */
+    /** Keep the original order, including entries already marked as watched. */
     private func watchList(_ w: WatchList) async -> [BaseItem] {
         let entries = w.items ?? []
         var ids: [String] = []
@@ -412,35 +446,13 @@ final class Shelves: @unchecked Sendable {
             if e.done == true { finished = true }
             else if let n = e.season { finished = seasons[e.id]?.first(where: { $0.indexNumber == n })?.played ?? false }
             else { finished = i.played }
-            if finished { continue }
             shown.insert(e.id)
             out.append(i)
             let p = e.prio ?? 5
             let parts = [p >= 0 && p < labels.count ? labels[p] : "", e.season.map { "الموسم \($0)" } ?? "", e.note ?? ""]
-            reasons[i.id] = parts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
+            reasons[i.id] = ((finished ? ["✓ شفته"] : []) + parts).filter { !$0.isEmpty }.joined(separator: "  ·  ")
         }
         return out
-    }
-
-    private func watchListTitle(_ w: WatchList) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        guard let r = w.release.flatMap({ f.date(from: $0) }) else { return "قائمة مارفل" }
-        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()), to: r).day ?? 0
-        switch days {
-        case 2...: return "قبل Doomsday · باقي \(days) أيام"
-        case 1: return "قبل Doomsday · باقي يوم"
-        case 0: return "Doomsday بالسينما اليوم"
-        default: return "قائمة مارفل"
-        }
-    }
-
-    /** "قائمتي": titles the user added, newest first, without what they finished. */
-    private func myList(_ mine: [Mine]) async -> [BaseItem] {
-        let ids = mine.map(\.id)
-        let found = Dictionary(await items(ids).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return ids.compactMap { found[$0] }.filter { !$0.played }
     }
 
     /** "ناطر الجديد": only the series that got something new since the user caught up. */
@@ -457,9 +469,8 @@ final class Shelves: @unchecked Sendable {
         }
     }
 
-    private func homeSpecs() -> [ShelfSpec] {
+    private func homeSpecs(forLists: Bool) -> [ShelfSpec] {
         let t = personal.taste
-        let waiting = personal.waiting
         var personalRows: [String: ShelfSpec] = [:]
         var personalOrder: [String] = []
         if let t {
@@ -472,10 +483,13 @@ final class Shelves: @unchecked Sendable {
         var because: ShelfSpec?
         if let t, let list = t.because, !list.isEmpty {
             let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
-            let seed = list[day % list.count]
-            because = ShelfSpec(key: "h:because", title: "لأن عجبك") { [self] in
-                if let n = await seen(t).names[seed] { titles["h:because"] = "لأن عجبك \(n)" }
-                return await tasteRow(TasteRow(key: "because", title: "", seeds: [seed]), t)
+            because = ShelfSpec(key: "h:because", title: "لأنك تحب") { [self] in
+                let known = await seen(t)
+                let shows = list.filter { known.series.contains($0) }
+                guard !shows.isEmpty else { return [] }
+                let seed = shows[day % shows.count]
+                if let n = known.names[seed] { titles["h:because"] = "لأنك تحب \(n)" }
+                return await tasteRow(TasteRow(key: "because", title: "", seeds: [seed]), t).filter(\.isSeries)
             }
         }
         let fresh = ShelfSpec(key: "h:fresh", title: "جديد ويستاهل") { [self] in
@@ -486,7 +500,9 @@ final class Shelves: @unchecked Sendable {
             async let s = query(l.series, "Series", q)
             return byScore(await m + s)
         }
-        let top = ShelfSpec(key: "h:top", title: "الأعلى تقييماً") { [self] in
+        let picks = ShelfSpec(key: "h:picks", title: "مختارات") { [self] in
+            var history = Seen(ids: [], keys: [], names: [:])
+            if let t { history = await seen(t) }
             let l = await libs()
             let q: [String: Any?] = [
                 "MinCommunityRating": 8.0, "MinPremiereDate": "1990-01-01",
@@ -494,25 +510,22 @@ final class Shelves: @unchecked Sendable {
             ]
             async let m = query(l.movies, "Movie", q)
             async let s = query(l.series, "Series", q)
-            return byScore(await m + s)
+            let candidates = await m + s
+            return candidates.filter { self.fresh($0, history) }.shuffled()
         }
         let faded = (t?.faded).flatMap { ids in
             ids.isEmpty ? nil : ShelfSpec(key: "h:faded", title: "عجبتك وما كمّلتها") { [self] in await items(ids).filter { !$0.played } }
         }
-        let news = waiting.isEmpty ? nil : ShelfSpec(key: "h:news", title: "ناطر الجديد · نزل شي جديد", ordered: true) { [self] in
-            await waitingNews(waiting)
+        if !forLists {
+            let rows: [ShelfSpec?] = [trendingSpec("h:trend", "ترند المسلسلات", "tv"), because, fresh, picks]
+            return rows.compactMap { $0 }
         }
-        let wanted = personal.mine
-        let mine = ShelfSpec(key: "h:mine", title: "قائمتي", ordered: true) { [self] in await myList(wanted) }
         let marvel = personal.marvel.map { w in
-            ShelfSpec(key: "h:marvel", title: watchListTitle(w), ordered: true) { [self] in await watchList(w) }
+            ShelfSpec(key: "h:marvel", title: "قائمة مارفل", ordered: true) { [self] in await watchList(w) }
         }
-        let pastYear = bestOfYear(Bool.random() ? "Movie" : "Series", Int.random(in: 2020...(thisYear - 1)))
-        let main: [ShelfSpec?] = [
-            news, marvel, mine, trendingSpec("h:trend", "ترند هالأسبوع", "all"), personalRows["h:mystery"], because, fresh,
-            personalRows["h:zombie"], personalRows["h:dark"], personalRows["h:anime"], pastYear, top, faded,
-        ]
-        let used: Set<String> = ["h:mystery", "h:zombie", "h:dark", "h:anime"]
-        return main.compactMap { $0 } + personalOrder.filter { !used.contains($0) }.compactMap { personalRows[$0] }
+        var archive = bestOfYear(Bool.random() ? "Movie" : "Series", Int.random(in: 2020...(thisYear - 1)))
+        archive.title = "من الأرشيف · " + archive.title
+        let extras: [ShelfSpec?] = [archive, faded]
+        return [marvel].compactMap { $0 } + personalOrder.compactMap { personalRows[$0] } + extras.compactMap { $0 }
     }
 }

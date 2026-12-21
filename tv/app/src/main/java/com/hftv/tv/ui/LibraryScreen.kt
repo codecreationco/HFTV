@@ -107,7 +107,8 @@ fun LibraryScreen(screen: Screen.Library) {
         screen.title, st.total.takeIf { it >= 0 && screen.parentId != null }, grid,
         sorts = if (screen.recursive) SORTS.map { it.label } else emptyList(), sort = st.sort,
         onSort = { i -> st.items.clear(); st.index.clear(); st.fetched = 0; st.total = -1; st.sort = i },
-        items = st.items, error = st.error, loading = st.total < 0 && st.error == null, onMenu = { menu = it },
+        items = st.items, error = st.error, loading = st.total < 0 && st.error == null,
+        morePending = st.fetched < st.total && st.error == null, onMenu = { menu = it },
     )
 }
 
@@ -165,7 +166,7 @@ fun RowScreen(spec: ShelfSpec) {
 @Composable
 private fun TitleGrid(
     title: String, count: Int?, grid: LazyGridState, sorts: List<String>, sort: Int, onSort: (Int) -> Unit,
-    items: List<BaseItem>, error: String?, loading: Boolean = false, onMenu: (BaseItem) -> Unit,
+    items: List<BaseItem>, error: String?, loading: Boolean = false, morePending: Boolean = false, onMenu: (BaseItem) -> Unit,
 ) {
     val nav = LocalNav.current
     val pulse = if (loading) rememberPulse() else null
@@ -199,6 +200,10 @@ private fun TitleGrid(
         // Titles the user hid stay out here too; only search finds them.
         itemsIndexed(items.filterNot { it.isHiddenNow() }, key = { _, it -> it.Id }) { _, item ->
             PosterCard(item, "lib:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { onMenu(item) })
+        }
+        if (morePending) items(6, key = { "next:$it" }) { PosterPlaceholder(rememberPulse(), width = null) }
+        if (!loading && error == null && items.none { !it.isHiddenNow() }) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Text("ما فيه عناوين هني", color = Soft) }
         }
     }
 }

@@ -62,6 +62,8 @@ import com.hftv.tv.data.positionTicks
 import com.hftv.tv.data.ticksClock
 import com.hftv.tv.data.votesLabel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 class DetailsState {
     var item by mutableStateOf<BaseItem?>(null)
@@ -70,6 +72,7 @@ class DetailsState {
     val episodes = mutableStateMapOf<String, List<BaseItem>>()
     var nextUp by mutableStateOf<BaseItem?>(null)
     var error by mutableStateOf<String?>(null)
+    var ready by mutableStateOf(false)
 
     /** True when the user watches the other language copy of this title: its progress here is not theirs. */
     var borrowed by mutableStateOf(false)
@@ -97,8 +100,12 @@ fun DetailsScreen(itemId: String) {
             st.borrowed = app.versions.isOtherCopy(key, item.Id)
             st.item = item
             if (item.Type == "Series") {
-                st.seasons = emby.seasons(item.Id)
-                st.nextUp = if (st.borrowed) null else emby.nextUp(1, item.Id).firstOrNull()
+                coroutineScope {
+                    val seasons = async { emby.seasons(item.Id) }
+                    val next = async { if (st.borrowed) null else emby.nextUp(1, item.Id).firstOrNull() }
+                    st.seasons = seasons.await()
+                    st.nextUp = next.await()
+                }
                 if (st.seasonId == null) {
                     st.seasonId = st.nextUp?.SeasonId
                         ?: st.seasons.firstOrNull { (it.IndexNumber ?: 1) > 0 }?.Id ?: st.seasons.firstOrNull()?.Id
@@ -106,6 +113,7 @@ fun DetailsScreen(itemId: String) {
                 st.seasonId?.let { sid -> st.episodes[sid] = emby.episodes(item.Id, sid) }
             }
             st.error = null
+            st.ready = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -122,17 +130,18 @@ fun DetailsScreen(itemId: String) {
     }
     val base = animateColorAsState(ambient.base, tween(900), label = "base")
 
-    CompositionLocalProvider(LocalGlow provides ambient.glow) {
+    CompositionLocalProvider(LocalGlow provides Signal) {
         Box(Modifier.fillMaxSize().drawBehind { drawRect(base.value) }) {
             if (item != null) {
                 Library.backdropUrl(item)?.let { url ->
                     AsyncImage(
                         url, null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.align(AbsoluteAlignment.TopLeft).fillMaxWidth().height(460.dp)
+                        modifier = Modifier.align(AbsoluteAlignment.TopLeft).fillMaxWidth(.68f).height(405.dp)
+                            .background(NightFade)
                             .drawWithContent {
                                 drawContent()
                                 val c = base.value
-                                drawRect(Brush.horizontalGradient(0.3f to Color.Transparent, 0.7f to c.copy(alpha = 0.75f), 1f to c.copy(alpha = 0.9f)))
+                                drawRect(Brush.horizontalGradient(0.25f to Color.Transparent, 0.84f to c.copy(alpha = 0.83f), 1f to c))
                                 drawRect(Brush.verticalGradient(0.5f to Color.Transparent, 1f to c))
                             },
                     )
@@ -140,23 +149,17 @@ fun DetailsScreen(itemId: String) {
             }
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(start = ScreenPadH, end = ScreenPadH, top = 70.dp, bottom = ScreenPadV)
+                    .padding(start = ScreenPadH, end = ScreenPadH, top = 20.dp, bottom = ScreenPadV)
             ) {
+                Wordmark(74.dp)
+                Spacer(Modifier.height(29.dp))
                 st.error?.let { Text(it, color = Color(0xFFFFB4AB)) }
                 if (item == null) {
-                    Text("جاري التحميل…", color = Soft)
+                    if (st.error == null) DetailSkeleton()
                     return@Column
                 }
                 Column(Modifier.width(410.dp)) {
-                    val logo = Library.logoUrl(item)
-                    if (logo != null) {
-                        AsyncImage(
-                            logo, null, contentScale = ContentScale.Fit, alignment = Alignment.BottomStart,
-                            modifier = Modifier.width(320.dp).height(92.dp),
-                        )
-                    } else {
-                        Text(item.Name, fontSize = 32.sp, fontWeight = FontWeight.Medium, lineHeight = 38.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
+                    TitleArt(item, Modifier.width(320.dp).height(82.dp))
                     Spacer(Modifier.height(12.dp))
                     val meta = buildList {
                         item.ProductionYear?.let { add("$it") }
@@ -188,7 +191,11 @@ fun DetailsScreen(itemId: String) {
                     }
                 }
                 Spacer(Modifier.height(20.dp))
-                if (item.Type == "Series") SeriesActions(item, st, nav, episodesRow)
+                if (!st.ready && st.error == null) {
+                    BoneBlock(Modifier.width(190.dp).height(34.dp), rememberPulse())
+                    Spacer(Modifier.height(28.dp))
+                    if (item.Type == "Series") EpisodeSkeleton()
+                } else if (item.Type == "Series") SeriesActions(item, st, nav, episodesRow)
                 else MovieActions(item, st.borrowed, nav)
             }
         }
@@ -274,8 +281,16 @@ private fun SeriesActions(series: BaseItem, st: DetailsState, nav: Navigator, ep
     val sid = st.seasonId
     LaunchedEffect(sid) {
         if (sid != null && st.episodes[sid] == null) {
-            runCatching { HftvApp.instance.emby.episodes(series.Id, sid) }.onSuccess { st.episodes[sid] = it }
+            try {
+                st.episodes[sid] = HftvApp.instance.emby.episodes(series.Id, sid)
+                st.error = null
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { st.error = "تعذّر تحميل الحلقات" }
         }
+    }
+    if (sid != null && st.episodes[sid] == null && st.error == null) {
+        EpisodeSkeleton()
+        return
     }
     val episodes = sid?.let { st.episodes[it] }.orEmpty()
     LazyRow(

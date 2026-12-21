@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FF0E0F13</color>
+    <color name="bg">#FF1B3351</color>
     <style name="Theme.HFTV" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
-        <item name="android:colorAccent">#FF4FC3F7</item>
+        <item name="android:colorAccent">#FF59A9FF</item>
     </style>
 </resources>

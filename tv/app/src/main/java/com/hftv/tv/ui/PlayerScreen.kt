@@ -128,6 +128,16 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
     var nextCancelled by remember { mutableStateOf<String?>(null) }
     var countdown by remember { mutableStateOf<Int?>(null) }
 
+    var playbackState by remember { mutableIntStateOf(p.playbackState) }
+    var rendered by remember { mutableStateOf(false) }
+    DisposableEffect(p) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) { playbackState = state }
+            override fun onRenderedFirstFrame() { rendered = true }
+        }
+        p.addListener(listener)
+        onDispose { p.removeListener(listener) }
+    }
     LaunchedEffect(Unit) { ctrl.start(itemId, startTicks) }
     DisposableEffect(Unit) { onDispose { ctrl.release() } }
     // Nothing big is read from the server while something plays.
@@ -416,7 +426,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
                     layoutDirection = View.LAYOUT_DIRECTION_LTR
                     player = p
                     useController = false
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     keepScreenOn = true
                     subtitleView?.apply {
                         setApplyEmbeddedStyles(false)
@@ -434,6 +444,10 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
             },
             modifier = Modifier.fillMaxSize(),
         )
+        if (ctrl.error == null && layer == Layer.None &&
+            (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE || (!rendered && playbackState == Player.STATE_READY && !playing))) {
+            PlaybackSkeleton(initial = !rendered)
+        }
 
         val full = layer != Layer.None
         // Title on top.
@@ -468,7 +482,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
                                 fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                                 color = if (on) OnInk else if (layer == Layer.Timeline) Soft else Ink,
                                 modifier = Modifier
-                                    .background(if (on) Ink else Color.White.copy(alpha = 0.1f), RoundedCornerShape(50))
+                                    .background(if (on) Signal else Color.White.copy(alpha = 0.1f), RoundedCornerShape(50))
                                     .padding(horizontal = 16.dp, vertical = 7.dp),
                             )
                         }
@@ -499,7 +513,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
                     val on = i == menuAt
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-                            .background(if (on) Ink else Color.Transparent, RoundedCornerShape(9.dp))
+                            .background(if (on) Signal else Color.Transparent, RoundedCornerShape(9.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -606,7 +620,7 @@ private fun Timeline(pos: Long, dur: Long, scrub: Long?, focused: Boolean, playi
                 // Intro and credits, lightly marked.
                 intro?.let { Box(Modifier.offset(x = x(it.first)).width(x(it.last) - x(it.first)).height(h).background(Color.White.copy(alpha = 0.18f))) }
                 credits?.let { Box(Modifier.offset(x = x(it)).width(w - x(it)).height(h).background(Color.White.copy(alpha = 0.18f))) }
-                Box(Modifier.width(x(pos)).height(h).background(Ink.copy(alpha = if (scrub != null) 0.5f else 1f), RoundedCornerShape(3.dp)))
+                Box(Modifier.width(x(pos)).height(h).background(Signal.copy(alpha = if (scrub != null) 0.5f else 1f), RoundedCornerShape(3.dp)))
                 if (focused) {
                     Box(Modifier.offset(x = x(shown) - 7.dp).size(14.dp).background(Ink, CircleShape))
                 }

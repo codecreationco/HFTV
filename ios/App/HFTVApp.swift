@@ -62,6 +62,7 @@ final class Nav: ObservableObject {
 
 struct RootView: View {
     @State private var loggedIn = Emby.shared.session != nil
+    @State private var opening = true
 
     var body: some View {
         Group {
@@ -71,7 +72,10 @@ struct RootView: View {
                 LoginView { loggedIn = true }
             }
         }
-        .background(Theme.base.ignoresSafeArea())
+        .background(Theme.fade.ignoresSafeArea())
+        .allowsHitTesting(!opening)
+        .accessibilityHidden(opening)
+        .overlay { if opening { Opening(visible: $opening) } }
     }
 }
 
@@ -79,29 +83,20 @@ struct MainTabs: View {
     var onLogout: () -> Void
     @StateObject private var router = PlayerRouter.shared
     @StateObject private var lists = UserLists.shared
+    @State private var selection = 0
 
     var body: some View {
-        TabView {
-            TabStack { BrowseView(page: .home, onLogout: onLogout) }
-                .tabItem { Label("الرئيسية", systemImage: "house.fill") }
-            TabStack { BrowseView(page: .series, onLogout: onLogout) }
-                .tabItem { Label("مسلسلات", systemImage: "tv") }
-            TabStack { BrowseView(page: .movies, onLogout: onLogout) }
-                .tabItem { Label("أفلام", systemImage: "film") }
-            TabStack { SearchView() }
-                .tabItem { Label("بحث", systemImage: "magnifyingglass") }
-            TabStack { MyListView(onLogout: onLogout) }
-                .tabItem { Label("قائمتي", systemImage: "bookmark.fill") }
+        TabView(selection: $selection) {
+            TabStack(selection: $selection) { BrowseView(page: .home, onLogout: onLogout) }.tag(0)
+            TabStack(selection: $selection) { MyListView(onLogout: onLogout) }.tag(1)
+            TabStack(selection: $selection) { BrowseView(page: .movies, onLogout: onLogout) }.tag(2)
+            TabStack(selection: $selection) { BrowseView(page: .series, onLogout: onLogout) }.tag(3)
+            TabStack(selection: $selection) { SearchView() }.tag(4)
         }
-        .tint(Theme.ivory)
+        .tint(Theme.signal)
         .environmentObject(router)
         .environmentObject(lists)
-        .task {
-            await lists.load()
-            // After the first screen has what it needs.
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            await Catalog.shared.prepare()
-        }
+        .task { await Catalog.shared.prepare(background: true) }
         .fullScreenCover(item: $router.request) { req in
             PlayerView(request: req)
                 .environment(\.layoutDirection, .leftToRight)
@@ -112,6 +107,7 @@ struct MainTabs: View {
 /** A tab with its own navigation: titles open their details page. */
 struct TabStack<Content: View>: View {
     @StateObject private var nav = Nav()
+    @Binding var selection: Int
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -119,7 +115,40 @@ struct TabStack<Content: View>: View {
             content()
                 .navigationDestination(for: BaseItem.self) { DetailsView(item: $0) }
                 .navigationDestination(for: MoreLink.self) { GridView(link: $0) }
+                .navigationDestination(for: RowLink.self) { RowGrid(link: $0) }
+        }
+        .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if nav.path.isEmpty { SignalTabs(selection: $selection) }
         }
         .environmentObject(nav)
+    }
+}
+
+private struct SignalTabs: View {
+    @Binding var selection: Int
+    private let labels = ["الرئيسية", "قوائمي", "أفلام", "مسلسلات", "بحث"]
+    private let symbols = ["house.fill", "bookmark.fill", "film", "tv", "magnifyingglass"]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(labels.indices, id: \.self) { i in
+                Button { selection = i } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: symbols[i]).font(.system(size: 17, weight: .medium))
+                        Text(labels[i]).font(.plex(10, selection == i ? .bold : .medium)).lineLimit(1)
+                    }
+                    .foregroundStyle(selection == i ? Theme.signal : Theme.dim)
+                    .frame(maxWidth: .infinity, minHeight: 49)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(selection == i ? .isSelected : [])
+            }
+        }
+        .padding(.vertical, 5).padding(.horizontal, 9)
+        .background(Theme.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.bone, lineWidth: 1))
+        .padding(.horizontal, 16).padding(.bottom, 4)
+        .background(LinearGradient(colors: [.clear, Theme.base], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
     }
 }

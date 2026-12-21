@@ -28,13 +28,12 @@ import androidx.compose.material3.MaterialTheme as M3Theme
 import androidx.compose.material3.Typography as M3Typography
 import androidx.compose.material3.darkColorScheme as m3Dark
 
-// Soft ivory on near-black. Colour comes from the artwork (see [Ambient]), not from the interface.
-val Ink = Color(0xFFF4F1EC)
-val Soft = Ink.copy(alpha = 0.62f)
-val Faint = Ink.copy(alpha = 0.38f)
-val Ivory = Color(0xFFE9E3D8)
-val Base = Color(0xFF0D0E11)
-val OnInk = Color(0xFF15161A)
+val Ink = Color(0xFFF5F7FD)
+val Soft = Color(0xFFB4BDCA)
+val Faint = Ink.copy(alpha = 0.58f)
+val Ivory = Color(0xFFE8F1FF)
+val Base = Color(0xFF090D15)
+val OnInk = Color(0xFF091421)
 
 /** IBM Plex Sans Arabic (OFL): light for long text, medium for emphasis, bold for the HFTV mark. */
 val Plex = FontFamily(
@@ -46,7 +45,7 @@ val Plex = FontFamily(
 )
 
 /** Accent for progress bars and small marks: follows the artwork on screen. */
-val LocalGlow = compositionLocalOf { Ivory }
+val LocalGlow = compositionLocalOf { Signal }
 
 private fun TextStyle.plex() = copy(fontFamily = Plex)
 
@@ -70,13 +69,13 @@ private fun m3Type(t: M3Typography = M3Typography()) = M3Typography(
 fun HftvTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Ivory, onPrimary = OnInk, background = Base, surface = Color(0xFF1A1B20),
+            primary = Ivory, onPrimary = OnInk, background = Base, surface = Color(0xFF182331),
             onSurface = Ink, onBackground = Ink,
         ),
         typography = tvType(),
     ) {
         M3Theme(
-            colorScheme = m3Dark(primary = Ivory, onPrimary = OnInk, background = Base, surface = Color(0xFF1A1B20)),
+            colorScheme = m3Dark(primary = Ivory, onPrimary = OnInk, background = Base, surface = Color(0xFF182331)),
             typography = m3Type(),
         ) {
             // Arabic interface: right-to-left. tv-material Text is black outside a Surface, so set ink here.

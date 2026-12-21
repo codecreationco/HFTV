@@ -10,7 +10,8 @@ final class DetailsModel: ObservableObject {
     /** The user watches the other language copy, so the progress shown here is not theirs. */
     @Published var borrowed = false
     @Published var similar: [BaseItem] = []
-
+    @Published var ready = false
+    @Published var similarReady = false
     init(item: BaseItem) { self.item = item }
 
     func load() async {
@@ -28,9 +29,14 @@ final class DetailsModel: ObservableObject {
             let n = await next?.first
             nextUp = borrowed ? nil : n
             let start = seasons.first { $0.id == nextUp?.seasonId } ?? seasons.first
-            if let s = start { await pick(s.id) }
+            if let s = start {
+                if nextUp != nil { ready = true }
+                await pick(s.id)
+            }
         }
+        ready = true
         similar = Library.dedupe((await sim) ?? []).filter { !$0.played }
+        similarReady = true
     }
 
     func pick(_ sid: String) async {
@@ -64,7 +70,12 @@ struct DetailsView: View {
                             .padding(.horizontal, 10).padding(.vertical, 4)
                             .background(Theme.ivory.opacity(0.12), in: Capsule())
                     }
-                    actions
+                    if model.ready { actions }
+                    else {
+                        Skeleton(radius: 21).frame(height: 44).breathing()
+                        Skeleton().frame(height: 11)
+                        Skeleton().frame(width: 182, height: 11)
+                    }
                     if let o = item.overview, !o.isEmpty {
                         Text(o).font(.plex(14)).foregroundStyle(.white.opacity(0.85)).lineSpacing(4)
                             .lineLimit(showAll ? nil : 4)
@@ -76,7 +87,10 @@ struct DetailsView: View {
                 }
                 .padding(.horizontal, 16)
                 if item.isSeries { seasonsAndEpisodes }
-                if !model.similar.isEmpty {
+                if !model.similarReady {
+                    RowHeader(title: "يشبهه")
+                    RowSkeleton()
+                } else if !model.similar.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         RowHeader(title: "يشبهه")
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -91,7 +105,7 @@ struct DetailsView: View {
             }
             .padding(.bottom, 30)
         }
-        .background(Theme.base)
+        .background(ScreenBackground())
         .ignoresSafeArea(edges: .top)
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.load() }
@@ -117,7 +131,7 @@ struct DetailsView: View {
             LinearGradient(colors: [.clear, Theme.base.opacity(0.6), Theme.base], startPoint: .center, endPoint: .bottom)
             HStack {
                 if let logo = Library.logoUrl(item) {
-                    RemoteImage(url: logo, contentMode: .fit).frame(maxWidth: 220, maxHeight: 80, alignment: .leading)
+                    RemoteImage(url: logo, contentMode: .fit, fallback: item.title).frame(maxWidth: 220, maxHeight: 80, alignment: .leading)
                 } else {
                     Text(item.title).font(.plex(28, .bold)).foregroundStyle(.white).lineLimit(2)
                 }
@@ -192,6 +206,9 @@ struct DetailsView: View {
                     .padding(.horizontal, 16)
                 }
             }
+            if model.seasonId.flatMap({ model.episodes[$0] }) == nil && (!model.ready || model.seasonId != nil) {
+                EpisodeSkeleton()
+            }
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(model.seasonId.flatMap { model.episodes[$0] } ?? []) { ep in
                     EpisodeRow(ep: ep) { router.play(ep.id, from: (ep.played || model.borrowed) ? 0 : nil) }
@@ -213,7 +230,10 @@ struct EpisodeRow: View {
                 RemoteImage(url: Library.thumbUrl(ep))
                     .frame(width: 140, height: 79)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(alignment: .bottom) { if ep.progress > 0.01 { ProgressLine(value: ep.progress).padding(5) } }
+                    .overlay(alignment: .bottom) {
+                        let progress = Versions.shared.progress(ep)
+                        if progress > 0.01 { ProgressLine(value: progress).padding(5) }
+                    }
                     .overlay(alignment: .topLeading) {
                         if ep.played {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.ivory).padding(5)

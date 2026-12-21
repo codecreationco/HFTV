@@ -31,7 +31,7 @@ struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let v = AVRoutePickerView()
         v.tintColor = .white
-        v.activeTintColor = UIColor(Theme.ivory)
+        v.activeTintColor = UIColor(Theme.signal)
         v.prioritizesVideoDevices = true
         return v
     }
@@ -61,6 +61,7 @@ struct PlayerView: View {
     @State private var flash: (side: Int, id: UUID)?
     @State private var fill = false
     @State private var panel: PlayerPanel?
+    @State private var hasStarted = false
 
     var body: some View {
         ZStack {
@@ -71,10 +72,15 @@ struct PlayerView: View {
                 .clipped()
             gestures
             subtitles
-            if controls && panel == nil { overlay.transition(.opacity) }
+            if model.buffering && model.error == nil && panel == nil && !hasStarted {
+                PlaybackSkeleton()
+                VStack { topBar; Spacer() }.padding(.horizontal, 22).padding(.top, 14)
+            } else if controls && panel == nil { overlay.transition(.opacity) }
             if panel == nil { cards }
             if let p = panel { panelView(p).transition(.move(edge: .leading).combined(with: .opacity)) }
-            if model.buffering && model.error == nil { ProgressView().tint(.white).scaleEffect(1.3).allowsHitTesting(false) }
+            if model.buffering && model.error == nil && hasStarted && panel == nil {
+                Capsule().fill(Theme.signal).frame(width: 88, height: 4).breathing()
+            }
             if let e = model.error { errorView(e) }
         }
         .statusBarHidden(true)
@@ -91,7 +97,10 @@ struct PlayerView: View {
             AppDelegate.lock(.portrait, rotateTo: .portrait)
         }
         .onChange(of: model.finished) { _, done in if done { dismiss() } }
-        .onChange(of: model.playing) { _, _ in bump() }
+        .onChange(of: model.playing) { _, active in
+            if active { hasStarted = true }
+            bump()
+        }
     }
 
     // ---------------------------------------------------------------- touch
@@ -185,7 +194,7 @@ struct PlayerView: View {
 
     private var overlay: some View {
         ZStack {
-            LinearGradient(colors: [.black.opacity(0.65), .clear, .clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Theme.deep.opacity(0.85), .clear, .clear, Theme.base.opacity(0.94)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
@@ -218,7 +227,8 @@ struct PlayerView: View {
         HStack(spacing: 70) {
             Button { model.skip(-10); bump() } label: { Image(systemName: "gobackward.10").font(.system(size: 30)) }
             Button { model.togglePlay(); bump() } label: {
-                Image(systemName: model.playing ? "pause.fill" : "play.fill").font(.system(size: 44))
+                Image(systemName: model.playing ? "pause.fill" : "play.fill").font(.system(size: 35))
+                    .foregroundStyle(Theme.signal).frame(width: 72, height: 72).background(Theme.base.opacity(0.72), in: Circle())
             }
             Button { model.skip(10); bump() } label: { Image(systemName: "goforward.10").font(.system(size: 30)) }
         }
@@ -303,7 +313,7 @@ struct PlayerView: View {
                 delayButton("−¼", -0.25)
                 Button { model.changeSubtitleDelay(to: 0) } label: {
                     Text(delayLabel).font(.system(size: 14, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(model.subtitleDelay == 0 ? Theme.dim : Theme.ivory)
+                        .foregroundStyle(model.subtitleDelay == 0 ? Theme.dim : Theme.signal)
                         .frame(maxWidth: .infinity, minHeight: 38)
                 }
                 delayButton("+¼", 0.25)
@@ -331,7 +341,7 @@ struct PlayerView: View {
                     Text(s.name).font(.plex(12, .medium)).lineLimit(1).minimumScaleFactor(0.8)
                         .foregroundStyle(on ? Theme.onInk : .white)
                         .frame(maxWidth: .infinity, minHeight: 34)
-                        .background(on ? Theme.ivory : Color.white.opacity(0.1), in: Capsule())
+                        .background(on ? Theme.signal : Color.white.opacity(0.1), in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -391,7 +401,7 @@ struct PlayerView: View {
                 Text(text).font(.plex(14, on ? .medium : .regular)).foregroundStyle(.white)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ivory) }
+                if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.signal) }
             }
             .padding(.horizontal, 10)
             .frame(minHeight: 42)
@@ -458,7 +468,7 @@ struct PlayerView: View {
                         }
                         .foregroundStyle(Theme.onInk)
                         .padding(.horizontal, 18).padding(.vertical, 11)
-                        .background(Theme.ivory, in: Capsule())
+                        .background(Theme.signal, in: Capsule())
                     }
                 }
             }
@@ -511,14 +521,14 @@ struct Timeline: View {
                     if let c = model.credits {
                         Capsule().fill(.white.opacity(0.35)).frame(width: max(2, w * (total - c) / total), height: 4).offset(x: w * c / total)
                     }
-                    Capsule().fill(Theme.ivory).frame(width: w * min(shown / total, 1), height: 4)
+                    Capsule().fill(Theme.signal).frame(width: w * min(shown / total, 1), height: 4)
                     Circle().fill(.white).frame(width: scrubbing == nil ? 13 : 20, height: scrubbing == nil ? 13 : 20)
                         .offset(x: w * min(shown / total, 1) - (scrubbing == nil ? 6.5 : 10))
                     if let s = scrubbing {
                         Text(clock(s)).font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundStyle(Theme.onInk)
                             .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(Theme.ivory, in: Capsule())
+                            .background(Theme.signal, in: Capsule())
                             .fixedSize()
                             .offset(x: min(max(w * s / total - 28, 0), w - 56), y: -26)
                     }
