@@ -79,6 +79,10 @@ class HomeState {
     val shelves = mutableStateMapOf<String, List<BaseItem>>()
     /** Rows the server is slow with or did not answer for: the rows below show without waiting for them. */
     val late = mutableStateMapOf<String, Boolean>()
+    /** Rows the server never answered for: they give up their place until the page is opened again. */
+    val missing = mutableStateMapOf<String, Boolean>()
+    /** "Continue watching" and "next episode" are here, or are taking too long to wait for. */
+    var topReady by mutableStateOf(false)
     private val loading = HashSet<String>()
     var loaded by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -95,6 +99,7 @@ class HomeState {
     fun fillRows(scope: CoroutineScope) {
         for (spec in specs) {
             if (spec.key in shelves || !loading.add(spec.key)) continue
+            missing.remove(spec.key)
             scope.launch {
                 val slow = launch { delay(10_000); late[spec.key] = true }
                 try {
@@ -107,6 +112,7 @@ class HomeState {
                         }
                         late[spec.key] = true
                     }
+                    if (spec.key !in shelves) missing[spec.key] = true
                 } finally {
                     slow.cancel()
                     loading.remove(spec.key)
@@ -154,6 +160,8 @@ private class HomeRow(
     val key: String, val title: String, val items: List<BaseItem>, val landscape: Boolean,
     /** Where "عرض الكل" at the end of the row goes; null: everything is already on screen. */
     val more: MoreLink? = null, val rest: ShelfSpec? = null,
+    /** Still loading: placeholders stand where its titles will be. */
+    val loading: Boolean = false,
 ) {
     val hasMore get() = more != null || rest != null
 }
@@ -186,8 +194,10 @@ fun HomeScreen(page: Page = Page.Home) {
             coroutineScope {
                 if (page == Page.Home) {
                     launch { app.versions.sync() }
-                    launch { st.resume = app.versions.filterMine(Library.dedupe(app.emby.resume())) }
-                    launch { st.nextUp = app.versions.filterMine(Library.dedupe(app.emby.nextUp())) }
+                    val slow = launch { delay(10_000); st.topReady = true }
+                    val resume = launch { st.resume = app.versions.filterMine(Library.dedupe(app.emby.resume())) }
+                    val next = launch { st.nextUp = app.versions.filterMine(Library.dedupe(app.emby.nextUp())) }
+                    launch { resume.join(); next.join(); slow.cancel(); st.topReady = true }
                 }
                 if (!st.loaded) {
                     app.lists.load()
@@ -200,6 +210,7 @@ fun HomeScreen(page: Page = Page.Home) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: EmbyException) {
+            st.topReady = true
             if (e.code == 401) {
                 app.session.clear()
                 nav.reset(Screen.Login)
@@ -209,6 +220,7 @@ fun HomeScreen(page: Page = Page.Home) {
                 st.reload++
             }
         } catch (e: Exception) {
+            st.topReady = true
             st.error = if (e is java.io.IOException) "تعذّر الاتصال بالسيرفر: ${e.message}" else "صار خطأ بالبرنامج: ${e.message}"
             delay(8_000)
             st.reload++
@@ -228,18 +240,29 @@ fun HomeScreen(page: Page = Page.Home) {
                 !it.isHiddenNow() && !it.isDismissedNow() &&
                     Library.dedupeKey(it) !in resumeKeys && app.versions.keyOf(it)?.let { k -> k in resumeTitles } != true
             }
-            // Rows keep their place even while loading, so nothing jumps when a row above arrives.
-            // A title at the front of one row moves behind fresh titles in the rows below it.
+            // Every row has its place from the start: placeholders until its titles come, so nothing jumps.
+            // A title at the front of one row moves behind fresh titles in the rows below it, so a row
+            // waits for those above it, unless the server is late with them.
             val front = HashSet<String>()
+            var waiting = page == Page.Home && !st.topReady
             buildList {
-                if (resume.isNotEmpty()) add(HomeRow("resume", "أكمل المشاهدة", resume, landscape = true))
-                if (nextUp.isNotEmpty()) add(HomeRow("next", "الحلقة التالية", nextUp, landscape = true))
+                if (waiting) add(HomeRow("resume", "أكمل المشاهدة", emptyList(), landscape = true, loading = true))
+                else if (resume.isNotEmpty()) add(HomeRow("resume", "أكمل المشاهدة", resume, landscape = true))
+                if (nextUp.isNotEmpty() && !waiting) add(HomeRow("next", "الحلقة التالية", nextUp, landscape = true))
+                if (st.specs.isEmpty()) repeat(3) { add(HomeRow("wait:$it", " ", emptyList(), landscape = false, loading = true)) }
                 for (spec in st.specs) {
-                    val ranked = (st.shelves[spec.key] ?: if (st.late[spec.key] == true) continue else break).filterNot { it.isHiddenNow() }
-                    if (ranked.isEmpty()) continue
+                    val late = st.late[spec.key] == true
+                    val ranked = st.shelves[spec.key]?.filterNot { it.isHiddenNow() }
+                    if (ranked?.isEmpty() == true || st.missing[spec.key] == true) continue
+                    if (ranked == null && !late) waiting = true
+                    if (ranked == null || waiting) {
+                        if (!spec.maybeEmpty) add(HomeRow(spec.key, spec.title, emptyList(), landscape = false, loading = true))
+                        continue
+                    }
                     val (again, fresh) = ranked.partition { Library.dedupeKey(it) in front }
                     val shown = (fresh + again).take(ROW_SIZE)
-                    shown.take(ROW_FRONT).forEach { front.add(Library.dedupeKey(it)) }
+                    // One that came late does not reorder the rows already on screen below it.
+                    if (!late) shown.take(ROW_FRONT).forEach { front.add(Library.dedupeKey(it)) }
                     add(HomeRow(spec.key, spec.title, shown, landscape = false, more = spec.more, rest = spec.takeIf { it.hasRest(shown.size) }))
                 }
             }
@@ -258,13 +281,10 @@ fun HomeScreen(page: Page = Page.Home) {
 
     Box(Modifier.fillMaxSize().background(Base)) {
         TopNav(nav, page)
-        Rows(rows, st, column, nav)
+        if (st.error == null || rows.any { !it.loading }) Rows(rows, st, column, nav)
         InfoStrip(st)
         st.error?.let {
             Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp, modifier = Modifier.align(Alignment.Center).padding(ScreenPadH))
-        }
-        if (rows.isEmpty() && st.error == null) {
-            Text("جاري التحميل…", color = Soft, modifier = Modifier.align(Alignment.Center))
         }
     }
 }
@@ -403,6 +423,20 @@ fun PlayGlyph(color: Color = androidx.tv.material3.LocalContentColor.current) {
     }
 }
 
+/** Faint cards that breathe slowly while a row loads. The remote passes over them. */
+@Composable
+private fun PlaceholderRow(landscape: Boolean) {
+    val pulse = rememberPulse()
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = ScreenPadH, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        userScrollEnabled = false,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        items(if (landscape) 5 else 10) { if (landscape) ThumbPlaceholder(pulse, 186.dp) else PosterPlaceholder(pulse, 90.dp) }
+    }
+}
+
 @Composable
 private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListState, nav: Navigator) {
     val defaultSpec = LocalBringIntoViewSpec.current
@@ -420,6 +454,11 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
         val i = rows.indexOfFirst { it.key == st.currentRow }
         if (i >= 0 && (column.firstVisibleItemIndex != i || column.firstVisibleItemScrollOffset != 0)) column.animateScrollToItem(i)
     }
+    // A row that comes in above the others must not end up out of view above them.
+    LaunchedEffect(rows) {
+        val i = rows.indexOfFirst { it.key == st.currentRow }.coerceAtLeast(0)
+        if (column.firstVisibleItemIndex != i) column.scrollToItem(i)
+    }
     CompositionLocalProvider(LocalBringIntoViewSpec provides still) {
         LazyColumn(
             state = column,
@@ -435,7 +474,8 @@ private fun BoxScope.Rows(rows: List<HomeRow>, st: HomeState, column: LazyListSt
                             color = if (st.currentRow == row.key) Ink else Ink.copy(alpha = 0.8f),
                             modifier = Modifier.padding(start = ScreenPadH, bottom = 2.dp),
                         )
-                        LazyRow(
+                        if (row.loading) PlaceholderRow(row.landscape)
+                        else LazyRow(
                             state = state,
                             contentPadding = PaddingValues(horizontal = ScreenPadH, vertical = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),

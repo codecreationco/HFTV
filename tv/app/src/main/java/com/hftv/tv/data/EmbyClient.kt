@@ -3,7 +3,9 @@ package com.hftv.tv.data
 import android.os.Build
 import com.hftv.tv.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -15,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class EmbyException(val code: Int, message: String) : Exception(message)
 
@@ -71,8 +74,22 @@ class EmbyClient(private val store: SessionStore) {
     suspend fun getRaw(path: String, query: Map<String, Any?> = emptyMap(), server: String? = null): String =
         exec(Request.Builder().url(url(path, query, server)).header("Accept", "application/json").build())
 
-    suspend fun postRaw(path: String, query: Map<String, Any?> = emptyMap(), body: String = "", server: String? = null): String =
-        exec(Request.Builder().url(url(path, query, server)).post(body.toRequestBody(jsonType)).build())
+    suspend fun postRaw(path: String, query: Map<String, Any?> = emptyMap(), body: String = "", server: String? = null): String {
+        sending.incrementAndGet()
+        try {
+            return exec(Request.Builder().url(url(path, query, server)).post(body.toRequestBody(jsonType)).build())
+        } finally {
+            sending.decrementAndGet()
+        }
+    }
+
+    /** What is on its way to the server right now: where the user stopped, changes to their lists. */
+    private val sending = AtomicInteger()
+
+    /** Waits until everything is sent, but not for long: called before the app closes. */
+    suspend fun finishSending(limitMs: Long = 3_000) {
+        withTimeoutOrNull(limitMs) { while (sending.get() > 0) delay(50) }
+    }
 
     suspend inline fun <reified T> get(path: String, query: Map<String, Any?> = emptyMap(), server: String? = null): T =
         json.decodeFromString(getRaw(path, query, server))

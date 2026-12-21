@@ -107,7 +107,7 @@ fun LibraryScreen(screen: Screen.Library) {
         screen.title, st.total.takeIf { it >= 0 && screen.parentId != null }, grid,
         sorts = if (screen.recursive) SORTS.map { it.label } else emptyList(), sort = st.sort,
         onSort = { i -> st.items.clear(); st.index.clear(); st.fetched = 0; st.total = -1; st.sort = i },
-        items = st.items, error = st.error, onMenu = { menu = it },
+        items = st.items, error = st.error, loading = st.total < 0 && st.error == null, onMenu = { menu = it },
     )
 }
 
@@ -168,6 +168,7 @@ private fun TitleGrid(
     items: List<BaseItem>, error: String?, loading: Boolean = false, onMenu: (BaseItem) -> Unit,
 ) {
     val nav = LocalNav.current
+    val pulse = if (loading) rememberPulse() else null
     LazyVerticalGrid(
         columns = GridCells.Fixed(6),
         state = grid,
@@ -194,7 +195,7 @@ private fun TitleGrid(
             }
         }
         if (error != null) item(key = "error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) }
-        if (loading) item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { Text("جاري التحميل…", color = Soft) }
+        if (loading) items(18, key = { "wait:$it" }) { PosterPlaceholder(pulse!!, width = null) }
         // Titles the user hid stay out here too; only search finds them.
         itemsIndexed(items.filterNot { it.isHiddenNow() }, key = { _, it -> it.Id }) { _, item ->
             PosterCard(item, "lib:${item.Id}", { openItem(nav, item) }, width = null, meta = true, onLongClick = { onMenu(item) })

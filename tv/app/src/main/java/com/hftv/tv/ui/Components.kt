@@ -1,6 +1,10 @@
 package com.hftv.tv.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -197,6 +202,40 @@ fun PosterCard(
             Text(line.joinToString("  ·  "), fontSize = 10.sp, color = Faint, maxLines = 1)
         }
     }
+}
+
+/** The slow breathing of placeholders, read only while drawing, so nothing is laid out again for it. */
+@Composable
+fun rememberPulse(): State<Float> =
+    rememberInfiniteTransition(label = "pulse").animateFloat(
+        0.45f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse",
+    )
+
+/** Where a [PosterCard] with its year and rating will be: exactly as tall, so nothing moves when it comes. */
+@Composable
+fun PosterPlaceholder(pulse: State<Float>, width: Dp? = 111.dp) {
+    val bar = Color.White.copy(alpha = 0.07f)
+    Column((if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).graphicsLayer { alpha = pulse.value }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Color.White.copy(alpha = 0.09f), cardShape))
+        Spacer(Modifier.height(7.dp))
+        Box(contentAlignment = Alignment.CenterStart) {
+            Text("", fontSize = 11.5.sp, maxLines = 1)
+            Box(Modifier.fillMaxWidth(0.8f).height(7.dp).background(bar, RoundedCornerShape(4.dp)))
+        }
+        Box(contentAlignment = Alignment.CenterStart) {
+            Text("", fontSize = 10.sp, maxLines = 1)
+            Box(Modifier.fillMaxWidth(0.5f).height(6.dp).background(bar, RoundedCornerShape(3.dp)))
+        }
+    }
+}
+
+/** Where a [ThumbCard] will be. */
+@Composable
+fun ThumbPlaceholder(pulse: State<Float>, width: Dp = 210.dp) {
+    Box(
+        Modifier.width(width).aspectRatio(16f / 9f).graphicsLayer { alpha = pulse.value }
+            .background(Color.White.copy(alpha = 0.09f), cardShape)
+    )
 }
 
 /** 16:9 card with the title over the picture, for "continue watching" and episodes. */

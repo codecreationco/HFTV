@@ -97,7 +97,7 @@ fun ItemMenu(item: BaseItem, inResume: Boolean, onClose: () -> Unit) {
 }
 
 @Composable
-private fun MenuButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun MenuButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         modifier = modifier.fillMaxWidth().height(38.dp),

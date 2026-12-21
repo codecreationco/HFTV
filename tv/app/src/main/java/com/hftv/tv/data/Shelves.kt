@@ -49,6 +49,8 @@ class ShelfSpec(
     private val whole: (suspend () -> List<BaseItem>)? = null,
     /** The server answers differently each time ("more like this"): "عرض الكل" shows the very list the row came from. */
     private val varies: Boolean = false,
+    /** Often has nothing to show, so no placeholder is kept for it while it loads. */
+    val maybeEmpty: Boolean = false,
     private val load: suspend () -> List<BaseItem>,
 ) {
     /** How many titles the row had when it was filled; only some of them are on screen. */
@@ -759,8 +761,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
         }
         val byKey = personal.associateBy { it.key }
         val list = marvel?.let { w -> ShelfSpec("h:marvel", watchListTitle(w), ordered = true) { watchList(w) } }
-        val news = ShelfSpec("h:news", "ناطر الجديد · نزل شي جديد", ordered = true) { waitingNews() }
-        val mine = ShelfSpec("h:mine", "قائمتي", ordered = true) { myList() }
+        val news = ShelfSpec("h:news", "ناطر الجديد · نزل شي جديد", ordered = true, maybeEmpty = true) { waitingNews() }
+        val mine = ShelfSpec("h:mine", "قائمتي", ordered = true, maybeEmpty = lists.mine.isEmpty()) { myList() }
         // One past year's best, movies or series, different on each visit.
         val pastYear = bestOfYear(if (Math.random() < 0.5) "Movie" else "Series", (2020..LocalDate.now().year - 1).random())
         return listOfNotNull(
