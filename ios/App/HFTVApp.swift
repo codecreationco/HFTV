@@ -113,14 +113,13 @@ struct TabStack<Content: View>: View {
     var body: some View {
         NavigationStack(path: $nav.path) {
             content()
+                // Inside the stack: from outside, the page does not know the bar covers its end.
+                .safeAreaInset(edge: .bottom, spacing: 0) { SignalTabs(selection: $selection) }
                 .navigationDestination(for: BaseItem.self) { DetailsView(item: $0) }
                 .navigationDestination(for: MoreLink.self) { GridView(link: $0) }
                 .navigationDestination(for: RowLink.self) { RowGrid(link: $0) }
         }
         .toolbar(.hidden, for: .tabBar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if nav.path.isEmpty { SignalTabs(selection: $selection) }
-        }
         .environmentObject(nav)
     }
 }
