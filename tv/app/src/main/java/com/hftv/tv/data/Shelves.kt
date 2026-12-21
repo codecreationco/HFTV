@@ -201,6 +201,24 @@ object Quality {
     fun allowedPath(i: BaseItem): Boolean = allowed.containsMatchIn(i.Path.orEmpty())
     fun asianPath(i: BaseItem): Boolean = asianPath.containsMatchIn(i.Path.orEmpty())
 
+    /** Letters of the languages the "TV - Asian" library is made of, Indian ones included as the server files them. */
+    private val asianLetters = Regex("[\\u0900-\\u109F\\u1100-\\u11FF\\u1780-\\u17FF\\u3040-\\u30FF\\u3130-\\u318F\\u3400-\\u9FFF\\uAC00-\\uD7AF]")
+
+    /** In the libraries that mix every country: the only series worth comparing with the Asian library. */
+    fun mixedSeries(i: BaseItem): Boolean = i.Type == "Series" && "/TvShows/" in i.Path.orEmpty()
+
+    /**
+     * An Asian series, wherever the server keeps it: the 4K library mixes them in, some under an English
+     * name. [asianIds]: provider ids of the Asian library. Anime is a kind of its own, not "Asian".
+     */
+    fun asianSeries(i: BaseItem, asianIds: Set<String>): Boolean = i.Type == "Series" && (
+        "/AAKT/Asian/" in i.Path.orEmpty() || mixedSeries(i) && (
+            providerIds(i).any { it in asianIds } ||
+                asianLetters.containsMatchIn(i.OriginalTitle.orEmpty()) && i.Genres.none { it == "Animation" || it == "Anime" }))
+
+    fun providerIds(i: BaseItem): List<String> =
+        i.ProviderIds.filterKeys { it.lowercase() in setOf("tmdb", "imdb", "tvdb") }.map { (k, v) -> "${k.lowercase()}:$v" }
+
     private val europe = setOf(
         "France", "Germany", "Spain", "Italy", "Denmark", "Sweden", "Norway", "Finland", "Iceland", "Belgium",
         "Netherlands", "Poland", "Austria", "Switzerland", "Portugal", "Czech Republic", "Czechia", "Greece",
@@ -234,6 +252,30 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     private var libsCache: Libs? = null
     private val libsLock = Mutex()
     private suspend fun libs(): Libs = libsLock.withLock { libsCache ?: Libs(limited { emby.views() }).also { libsCache = it } }
+
+    @Volatile private var asianCache: Set<String>? = null
+    private val asianLock = Mutex()
+
+    private suspend fun asianIds(): Set<String> = asianCache ?: asianLock.withLock {
+        asianCache ?: try {
+            libs().asianSeries.flatMap { limited { emby.titlesOf(it, "Series") } }.flatMap(Quality::providerIds).toSet()
+                .also { asianCache = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptySet()   // Folder and original name still tell most of them; asked again for the next row.
+        }
+    }
+
+    /** Asian series have their own row; every other row, and its "عرض الكل", goes through here. */
+    suspend fun withoutAsian(list: List<BaseItem>): List<BaseItem> {
+        // A single new episode says nothing about its country: its series does.
+        val parents = list.filter { it.Type == "Episode" }.mapNotNull { it.SeriesId }.distinct()
+        val series = if (parents.isEmpty()) emptyList() else runCatching { limited { emby.shelfByIds(parents) } }.getOrDefault(emptyList())
+        val ids = if ((list + series).any(Quality::mixedSeries)) asianIds() else emptySet()
+        val out = series.filter { Quality.asianSeries(it, ids) }.map { it.Id }.toSet()
+        return list.filterNot { Quality.asianSeries(it, ids) || (it.Type == "Episode" && it.SeriesId in out) }
+    }
 
     suspend fun libraryId(name: String): String? = libs().id(name)
 
@@ -303,7 +345,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     /** "ترند هالأسبوع": TMDB's week, what this server has, in TMDB's order. */
     private fun trendingSpec(key: String, title: String, kind: String): ShelfSpec? =
         if (!trending.available) null else ShelfSpec(key, title, ordered = true) {
-            trending.week(kind).also { list ->
+            // Before the numbers are given, so none is missing.
+            withoutAsian(trending.week(kind)).also { list ->
                 list.forEachIndexed { i, item -> reasons.putIfAbsent(item.Id, "رقم ${i + 1} بالترند هالأسبوع") }
             }
         }
@@ -361,7 +404,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                 }.getOrDefault(emptyList())
             }
         }.awaitAll()
-        unique(lists.flatten()).filter(keep)
+        unique(lists.flatten()).filter(keep).let { if (libIds == libs().asianSeries) it else withoutAsian(it) }
     }
 
     /** Every title of the libraries that [keep] accepts, read in parts. One failed part fails it all. */
@@ -450,7 +493,8 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     }
 
 
-    private fun discover(type: String, top: List<ShelfSpec>, trend: ShelfSpec?, rest: List<ShelfSpec>, year: Int): List<ShelfSpec> {
+    private fun discover(type: String, top: List<ShelfSpec>, trend: ShelfSpec?, rest: List<ShelfSpec>, year: Int,
+                         asian: ShelfSpec? = null): List<ShelfSpec> {
         val priorities = listOf("mystery", "horror", "scifi")
         val (featured, other) = rest.partition { it.key.substringAfter(':') in priorities }
         fun pick(name: String) = featured.first { it.key.endsWith(":$name") }
@@ -470,17 +514,17 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                         else compareByDescending<CatalogEntry> { it.score }.thenByDescending { it.votes }
                     entries.asSequence().filter {
                         it.year in year - 4..year && it.isSeries == (type == "Series") &&
-                            !it.anime && !it.dubbed && it.score >= 7.0
+                            !it.anime && !it.dubbed && it.score >= 7.0 && !(it.isSeries && it.region == Region.Asian)
                     }.sortedWith(order).map { it.id.toString() }.take(160).toList()
                 }
                 val found = limited { emby.shelfByIds(ids) }.associateBy { it.Id }
-                unique(ids.mapNotNull(found::get)).filter {
+                withoutAsian(unique(ids.mapNotNull(found::get)).filter {
                     Quality.allowedPath(it) && Quality.passes(it) && Quality.isLatin(it) && !Quality.isKids(it)
-                }
+                })
             }
         }
         return listOfNotNull(pick("mystery"), recent(true), pick("horror"), top.first(), pick("scifi"),
-            recent(false), trend, top.last()) + withYears(other, type, year)
+            recent(false), trend, top.last(), asian) + withYears(other, type, year)
     }
 
     private fun withYears(rows: List<ShelfSpec>, type: String, year: Int): List<ShelfSpec> =
@@ -512,10 +556,14 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
 
     // ---------------------------------------------------------------- series
 
-    private val asianGenres = setOf(
-        "Mystery", "Thriller", "Suspense", "Horror", "Science Fiction", "Sci-Fi & Fantasy", "Fantasy",
-        "Action", "Action & Adventure", "Crime",
-    )
+    /** The one row for Asian series: the best of them on the page, and every one of them in "عرض الكل". */
+    private fun asianSpec() = ShelfSpec("s:asian", "مسلسلات آسيوية", whole = {
+        val ids = asianIds()
+        unique(everyTitle(libs().asianSeries, "Series") + everyTitle(libs().series, "Series") { Quality.asianSeries(it, ids) })
+    }) {
+        query(libs().asianSeries, "Series", best(300) + ("MinCommunityRating" to 6.5)) { Quality.passes(it) && !Quality.isKids(it) }
+            .sortedByDescending(Quality::score)
+    }
 
     private fun seriesSpecs(): List<ShelfSpec> {
         val g: (String, String, String) -> ShelfSpec = { key, title, genres ->
@@ -531,9 +579,9 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                         async { runCatching { limited { emby.latest(lib, 40) } }.getOrDefault(emptyList<BaseItem>()) }
                     }.awaitAll()
                 }
-                unique(lists.flatten()).filter { i: BaseItem ->
+                withoutAsian(unique(lists.flatten()).filter { i: BaseItem ->
                     Quality.isLatin(i) && !Quality.isKids(i) && (i.Type != "Series" || Quality.passes(i))
-                }
+                })
             },
             bestOfYear("Series", year),
         )
@@ -546,19 +594,13 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
             g("s:action", "أكشن ومغامرة", "Action|Adventure|Action & Adventure"),
             g("s:comedy", "كوميديا", "Comedy"),
             g("s:war", "حرب وتاريخ", "War|History|War & Politics"),
-            ShelfSpec("s:mini", "مسلسلات قصيرة", whole = { unique(everyTitle(libs().series, "Series", keep = ::short)) }) {
+            ShelfSpec("s:mini", "مسلسلات قصيرة", whole = { withoutAsian(unique(everyTitle(libs().series, "Series", keep = ::short))) }) {
                 query(libs().series, "Series", mapOf(
                     "MinCommunityRating" to 7.3, "MinPremiereDate" to "1990-01-01",
                     "SortBy" to "CommunityRating", "SortOrder" to "Descending", "Limit" to 500,
                 ), keep = {
                     Quality.passes(it) && Quality.isLatin(it) && !Quality.isKids(it) && short(it)
                 }).sortedByDescending(Quality::score)
-            },
-            (mapOf("MinCommunityRating" to 7.3, "MinPremiereDate" to "2010-01-01")).let { q ->
-                val keep = { i: BaseItem -> Quality.passes(i) && !Quality.isKids(i) && i.Genres.any { g -> g in asianGenres } }
-                ShelfSpec("s:korean", "كوري مختار", whole = { unique(everyTitle(libs().asianSeries, "Series", q, keep)) }) {
-                    query(libs().asianSeries, "Series", q + best(300), keep).sortedByDescending(Quality::score)
-                }
             },
             (mapOf("MinCommunityRating" to 8.0, "MinPremiereDate" to "1995-01-01")).let { q ->
                 val keep = { i: BaseItem -> Quality.passes(i) && !Quality.isKids(i) && "Sport" !in i.Genres }
@@ -567,7 +609,7 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                 }
             },
         )
-        return discover("Series", top, trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv"), rest, year)
+        return discover("Series", top, trendingSpec("s:trend", "ترند المسلسلات هالأسبوع", "tv"), rest, year, asianSpec())
     }
 
     // ---------------------------------------------------------------- anime
@@ -590,9 +632,6 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     private val kana = Regex("[\\u3040-\\u30FF]")
     private val notAnime = setOf("Game Show", "Reality", "Talk Show", "Documentary")
 
-    private fun idsOf(i: BaseItem) = i.ProviderIds.filterKeys { it.lowercase() in setOf("tmdb", "imdb", "tvdb") }
-        .map { (k, v) -> "${k.lowercase()}:$v" }
-
     /**
      * Anime dubbed in Arabic, series and films. The server keeps it among all the dubbed cartoons, so it is
      * told apart here: the anime libraries have the same title, or its original name is Japanese (much of
@@ -601,10 +640,10 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
     private suspend fun dubbedAnime(): List<BaseItem> = coroutineScope {
         val l = libs()
         suspend fun part(dubbed: List<String>, anime: List<String>, type: String): List<BaseItem> = coroutineScope {
-            val known = async { anime.flatMap { limited { emby.titlesOf(it, type) } }.flatMap(::idsOf).toSet() }
+            val known = async { anime.flatMap { limited { emby.titlesOf(it, type) } }.flatMap(Quality::providerIds).toSet() }
             val all = everyTitle(dubbed, type)
             val ids = known.await()
-            all.filter { i -> i.Genres.none { it in notAnime } && (kana.containsMatchIn(i.OriginalTitle.orEmpty()) || idsOf(i).any { it in ids }) }
+            all.filter { i -> i.Genres.none { it in notAnime } && (kana.containsMatchIn(i.OriginalTitle.orEmpty()) || Quality.providerIds(i).any { it in ids }) }
         }
         val series = async { part(l.dubbed, l.animeSeries, "Series") }
         val movies = async { part(l.dubbedMovies, l.animeMovies, "Movie") }
@@ -708,9 +747,10 @@ class Shelves(private val context: Context, private val emby: EmbyClient, privat
                 if (row.genres.isEmpty() || i.Genres.any { it in row.genres }) add(i, 1.0 / (1 + pos / 6.0), seed)
             }
         }
+        val western = withoutAsian(best.values.toList()).map { it.Id }.toSet()
         val ranked = best.entries
             .filter { (_, i) ->
-                fresh(i, s) && Quality.passes(i) && (row.asian || Quality.isLatin(i) || Quality.asianPath(i))
+                i.Id in western && fresh(i, s) && Quality.passes(i) && (row.asian || Quality.isLatin(i) || Quality.asianPath(i))
             }
             .sortedByDescending { (k, i) -> weight[k]!! + 0.35 * Quality.score(i) }
         for ((k, i) in ranked) {

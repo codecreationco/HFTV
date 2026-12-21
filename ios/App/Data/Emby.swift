@@ -179,6 +179,14 @@ final class Emby: @unchecked Sendable {
         ])))
     }
 
+    /** What tells titles apart and where they are from, for comparing whole libraries. */
+    func titles(_ parentId: String, type: String) async throws -> [BaseItem] {
+        try await shelfItems([
+            "ParentId": parentId, "IncludeItemTypes": type, "Fields": "ProviderIds,Path,OriginalTitle,Genres",
+            "EnableImages": false, "EnableUserData": false, "Limit": 6000,
+        ])
+    }
+
     func byIds(_ ids: [String]) async throws -> [BaseItem] {
         if ids.isEmpty { return [] }
         var out: [BaseItem] = []

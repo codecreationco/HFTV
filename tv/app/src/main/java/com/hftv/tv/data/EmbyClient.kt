@@ -116,7 +116,7 @@ class EmbyClient(private val store: SessionStore) {
     suspend fun latest(parentId: String, limit: Int = 24): List<BaseItem> =
         get("/Users/$userId/Items/Latest", mapOf(
             "ParentId" to parentId, "Limit" to limit, "ImageTypeLimit" to 1,
-            "Fields" to HERO_FIELDS,
+            "Fields" to "$HERO_FIELDS,OriginalTitle",
         ))
 
     suspend fun resume(limit: Int = 30): List<BaseItem> =
@@ -137,7 +137,7 @@ class EmbyClient(private val store: SessionStore) {
     ): ItemsResult = get("/Users/$userId/Items", mapOf(
         "ParentId" to parentId, "IncludeItemTypes" to types, "Recursive" to recursive, "Genres" to genres,
         "SortBy" to sortBy, "SortOrder" to sortOrder, "StartIndex" to start, "Limit" to limit,
-        "ImageTypeLimit" to 1, "Fields" to "ProductionYear,ProviderIds,Path",
+        "ImageTypeLimit" to 1, "Fields" to "ProductionYear,ProviderIds,Path,OriginalTitle,Genres",
     ))
 
     /** One query for a shelf: [query] holds Emby's filters (ParentId, Genres, MinCommunityRating…). */

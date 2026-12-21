@@ -333,26 +333,40 @@ struct GridView: View {
 
     private func loadPage() async {
         do {
-            if libraries == nil {
+            var batch: [BaseItem] = []
+            var reading = libraries
+            if reading == nil, link.asian {
+                let asian = await Shelves.shared.asianLibraries()
+                if asian.isEmpty { throw URLError(.cannotLoadFromNetwork) }
+                batch = try await Shelves.shared.asianElsewhere()
+                reading = asian
+            } else if reading == nil {
                 let views = try await Emby.shared.views()
                 let names = link.type == "Movie" ? ["Movies", "Movies - 4K"] : ["TV", "TV - 4K"]
-                libraries = views.filter { v in names.contains { $0.caseInsensitiveCompare(v.title) == .orderedSame } }.map(\.id)
+                reading = views.filter { v in names.contains { $0.caseInsensitiveCompare(v.title) == .orderedSame } }.map(\.id)
             }
-            var batch: [BaseItem] = []
             var nextLibraries: [String] = []
             var seen = pages
-            for lib in libraries ?? [] {
-                let page = try await Emby.shared.shelfItems([
-                    "ParentId": lib, "IncludeItemTypes": link.type, "Genres": link.genres, "MinCommunityRating": 6.5,
-                    "MinPremiereDate": "1990-01-01", "SortBy": "CommunityRating", "SortOrder": "Descending",
+            for lib in reading ?? [] {
+                var query: [String: Any?] = [
+                    "ParentId": lib, "IncludeItemTypes": link.type, "SortBy": "CommunityRating,SortName", "SortOrder": "Descending",
                     "StartIndex": start, "Limit": Self.pageSize,
-                ])
+                ]
+                if !link.asian {
+                    query["Genres"] = link.genres
+                    query["MinCommunityRating"] = 6.5
+                    query["MinPremiereDate"] = "1990-01-01"
+                }
+                let page = try await Emby.shared.shelfItems(query)
                 guard let first = page.first, seen.insert(first.id).inserted else { continue }
                 batch += page
                 if page.count == Self.pageSize { nextLibraries.append(lib) }
             }
+            // Asian series have their own list, with every one of them in it.
+            if !link.asian { batch = await Shelves.shared.withoutAsian(batch) }
+            let everything = link.asian
             let merged = await Task.detached(priority: .userInitiated) { [batch, previous = items] in
-                let ranked = batch.filter { Quality.passes($0) && Quality.isLatin($0) && !Quality.isKids($0) }
+                let ranked = batch.filter { everything || (Quality.passes($0) && Quality.isLatin($0) && !Quality.isKids($0)) }
                     .sorted { Quality.score($0) > Quality.score($1) }
                 return Library.dedupe(previous + ranked)
             }.value

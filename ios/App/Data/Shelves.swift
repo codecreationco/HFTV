@@ -7,6 +7,8 @@ struct MoreLink: Hashable {
     var title: String
     var type: String
     var genres: String
+    /** Every Asian series, instead of a genre. */
+    var asian = false
 }
 
 /** Notes whether a request failed while a row was loading, so an empty row is not mistaken for "nothing to show". */
@@ -124,6 +126,61 @@ final class Shelves: @unchecked Sendable {
         return l
     }
 
+    private var _asianIds: Set<String>?
+    private var _asianTask: Task<Set<String>?, Never>?
+
+    /** Provider ids of the Asian library, read once; empty when the server did not answer, and asked again next time. */
+    private func asianIds() async -> Set<String> {
+        let task: Task<Set<String>?, Never> = cacheLock.withLock {
+            if let known = _asianIds { return Task { known } }
+            if let running = _asianTask { return running }
+            let t = Task { [self] () -> Set<String>? in
+                var ids = Set<String>()
+                let asian = await libs().asian
+                if asian.isEmpty { return nil }
+                for lib in asian {
+                    guard let xs = try? await limited({ try await self.emby.titles(lib, type: "Series") }) else { return nil }
+                    for x in xs { ids.formUnion(Quality.providerIds(x)) }
+                }
+                return ids
+            }
+            _asianTask = t
+            return t
+        }
+        let got = await task.value
+        cacheLock.withLock { _asianIds = got ?? _asianIds; _asianTask = nil }
+        return got ?? []
+    }
+
+    /** Asian series have their own row; every other row, and its "عرض الكل", goes through here. */
+    func withoutAsian(_ list: [BaseItem]) async -> [BaseItem] {
+        // A single new episode says nothing about its country: its series does.
+        let parents = Array(Set(list.filter(\.isEpisode).compactMap(\.seriesId)))
+        let series = await items(parents)
+        var ids = Set<String>()
+        if (list + series).contains(where: Quality.mixedSeries) { ids = await asianIds() }
+        let out = Set(series.filter { Quality.asianSeries($0, ids) }.map(\.id))
+        return list.filter { i in
+            if Quality.asianSeries(i, ids) { return false }
+            guard i.isEpisode, let s = i.seriesId else { return true }
+            return !out.contains(s)
+        }
+    }
+
+    func asianLibraries() async -> [String] { await libs().asian }
+
+    /** The Asian series kept in the mixed libraries, for the full list. */
+    func asianElsewhere() async throws -> [BaseItem] {
+        let ids = await asianIds()
+        var found: [String] = []
+        for lib in await libs().series {
+            let xs = try await limited { try await self.emby.titles(lib, type: "Series") }
+            found += xs.filter { Quality.asianSeries($0, ids) }.map(\.id)
+        }
+        let wanted = found
+        return try await limited { try await self.emby.byIds(wanted) }
+    }
+
     /** Tries twice: one lost request must not cost a whole row. */
     private func limited<T>(_ f: () async throws -> T) async throws -> T {
         do {
@@ -178,7 +235,10 @@ final class Shelves: @unchecked Sendable {
             p["IncludeItemTypes"] = type
             return (try? await self.limited { try await self.emby.shelfItems(p) }) ?? []
         }
-        return unique(lists.flatMap { $0 }).filter(keep)
+        let kept = unique(lists.flatMap { $0 }).filter(keep)
+        let asian = await self.libs().asian
+        if libs == asian { return kept }
+        return await withoutAsian(kept)
     }
 
     private func genre(_ libs: [String], _ type: String, _ genres: String, min: Double = 6.5) async -> [BaseItem] {
@@ -201,7 +261,8 @@ final class Shelves: @unchecked Sendable {
     private func trendingSpec(_ key: String, _ title: String, _ kind: String) -> ShelfSpec? {
         guard let k = personal.tmdb, !k.isEmpty else { return nil }
         return ShelfSpec(key: key, title: title, ordered: true) { [self] in
-            let list = await Trending(key: k).week(kind)
+            // Before the numbers are given, so none is missing.
+            let list = await withoutAsian(await Trending(key: k).week(kind))
             for (i, item) in list.enumerated() { reasons.putIfAbsent(item.id, "رقم \(i + 1) بالترند هالأسبوع") }
             return list
         }
@@ -242,7 +303,7 @@ final class Shelves: @unchecked Sendable {
                 let year = thisYear
                 let candidates = entries.filter {
                     $0.year >= year - 4 && $0.year <= year && $0.isSeries != movies &&
-                    !$0.anime && !$0.dubbed && ($0.score ?? 0) >= 7
+                    !$0.anime && !$0.dubbed && ($0.score ?? 0) >= 7 && !($0.isSeries && $0.region == .asian)
                 }
                 let sorted = candidates.sorted { a, b in
                     let av = a.votes ?? 0, bv = b.votes ?? 0
@@ -253,14 +314,14 @@ final class Shelves: @unchecked Sendable {
                 let ids = sorted.prefix(160).map(\.id)
                 let got = await items(ids)
                 let found = Dictionary(got.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                return unique(ids.compactMap { found[$0] }).filter { Quality.allowedPath($0) && Shelves.general($0) }
+                return await withoutAsian(unique(ids.compactMap { found[$0] }).filter { Quality.allowedPath($0) && Shelves.general($0) })
             }
         }
         let lead: [ShelfSpec?] = [
             rest.first { $0.key == keys[0] }, recent(votes: true),
             rest.first { $0.key == keys[1] }, new,
             rest.first { $0.key == keys[2] }, recent(votes: false),
-            trend, bestOfYear(type, thisYear)
+            trend, bestOfYear(type, thisYear), movies ? nil : asianSpec()
         ]
         return lead.compactMap { $0 } + withYears(other, type)
     }
@@ -304,10 +365,15 @@ final class Shelves: @unchecked Sendable {
 
     // ---------------------------------------------------------------- series
 
-    private static let asianGenres: Set<String> = [
-        "Mystery", "Thriller", "Suspense", "Horror", "Science Fiction", "Sci-Fi & Fantasy", "Fantasy",
-        "Action", "Action & Adventure", "Crime",
-    ]
+    /** The one row for Asian series: the best of them on the page, and every one of them in "عرض الكل". */
+    private func asianSpec() -> ShelfSpec {
+        let title = "مسلسلات آسيوية"
+        return ShelfSpec(key: "s:asian", title: title, more: MoreLink(title: title, type: "Series", genres: "", asian: true)) { [self] in
+            byScore(await query(await libs().asian, "Series", [
+                "MinCommunityRating": 6.5, "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 300,
+            ], keep: { Quality.passes($0) && !Quality.isKids($0) }))
+        }
+    }
 
     private func seriesSpecs() -> [ShelfSpec] {
         func g(_ key: String, _ title: String, _ genres: String) -> ShelfSpec {
@@ -319,7 +385,7 @@ final class Shelves: @unchecked Sendable {
             let lists = await parallel(await libs().series) { lib in
                 (try? await self.limited { try await self.emby.latest(parentId: lib, limit: 40) }) ?? []
             }
-            return unique(lists.flatMap { $0 }).filter { Quality.isLatin($0) && !Quality.isKids($0) && (!$0.isSeries || Quality.passes($0)) }
+            return await withoutAsian(unique(lists.flatMap { $0 }).filter { Quality.isLatin($0) && !Quality.isKids($0) && (!$0.isSeries || Quality.passes($0)) })
         }
         let rest = [
             g("s:drama", "دراما", "Drama"),
@@ -337,12 +403,6 @@ final class Shelves: @unchecked Sendable {
                 ], keep: { i in
                     Shelves.general(i) && (i.genreList.contains("Mini-Series") || (i.childCount == 1 && i.status == "Ended"))
                 }))
-            },
-            ShelfSpec(key: "s:korean", title: "كوري مختار") { [self] in
-                byScore(await query(await libs().asian, "Series", [
-                    "MinCommunityRating": 7.3, "MinPremiereDate": "2010-01-01",
-                    "SortBy": "CommunityRating", "SortOrder": "Descending", "Limit": 300,
-                ], keep: { i in Quality.passes(i) && !Quality.isKids(i) && i.genreList.contains { Shelves.asianGenres.contains($0) } }))
             },
             ShelfSpec(key: "s:anime", title: "أنمي مختار") { [self] in
                 byScore(await query(await libs().anime, "Series", [
@@ -411,9 +471,10 @@ final class Shelves: @unchecked Sendable {
             }
         }
         let asian = row.asian ?? false
+        let western = Set(await withoutAsian(Array(best.values)).map(\.id))
         let ranked = order
             .compactMap { k -> (String, BaseItem)? in best[k].map { (k, $0) } }
-            .filter { fresh($0.1, s) && Quality.passes($0.1) && (asian || Quality.isLatin($0.1) || Quality.asianPath($0.1)) }
+            .filter { western.contains($0.1.id) && fresh($0.1, s) && Quality.passes($0.1) && (asian || Quality.isLatin($0.1) || Quality.asianPath($0.1)) }
             .map { pair -> (String, BaseItem, Double) in
                 let w: Double = weight[pair.0] ?? 0
                 return (pair.0, pair.1, w + 0.35 * Quality.score(pair.1))

@@ -139,6 +139,33 @@ enum Quality {
         (i.path ?? "").range(of: "/(Anime_TV|Anime_Movies|AAKT/Asian|Movies_Asian)/", options: .regularExpression) != nil
     }
 
+    /** In the libraries that mix every country: the only series worth comparing with the Asian library. */
+    static func mixedSeries(_ i: BaseItem) -> Bool { i.isSeries && (i.path ?? "").contains("/TvShows/") }
+
+    /**
+     * An Asian series, wherever the server keeps it: the 4K library mixes them in, some under an English
+     * name. asianIds: provider ids of the Asian library. Anime is a kind of its own, not "Asian".
+     */
+    static func asianSeries(_ i: BaseItem, _ asianIds: Set<String>) -> Bool {
+        guard i.isSeries else { return false }
+        if (i.path ?? "").contains("/AAKT/Asian/") { return true }
+        guard mixedSeries(i) else { return false }
+        if providerIds(i).contains(where: { asianIds.contains($0) }) { return true }
+        return hasAsianLetters(i.originalTitle ?? "") && !i.genreList.contains { $0 == "Animation" || $0 == "Anime" }
+    }
+
+    static func providerIds(_ i: BaseItem) -> [String] {
+        ["Tmdb", "Imdb", "Tvdb"].compactMap { n in i.provider(n).map { "\(n.lowercased()):\($0)" } }
+    }
+
+    /** Letters of the languages the "TV - Asian" library is made of, Indian ones included as the server files them. */
+    private static let asianLetters: [ClosedRange<UInt32>] = [
+        0x0900...0x109F, 0x1100...0x11FF, 0x1780...0x17FF, 0x3040...0x30FF, 0x3130...0x318F, 0x3400...0x9FFF, 0xAC00...0xD7AF,
+    ]
+    private static func hasAsianLetters(_ s: String) -> Bool {
+        s.unicodeScalars.contains { c in asianLetters.contains { $0.contains(c.value) } }
+    }
+
     private static let europe: Set<String> = [
         "France", "Germany", "Spain", "Italy", "Denmark", "Sweden", "Norway", "Finland", "Iceland", "Belgium",
         "Netherlands", "Poland", "Austria", "Switzerland", "Portugal", "Czech Republic", "Czechia", "Greece",

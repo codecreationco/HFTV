@@ -78,7 +78,9 @@ fun LibraryScreen(screen: Screen.Library) {
             val res = emby.items(screen.parentId, types, sort.sortBy, sort.order, st.fetched, 120, screen.recursive, screen.genres)
             st.fetched += res.Items.size
             if (res.Items.isEmpty()) st.fetched = res.TotalRecordCount
-            for (item in res.Items) {
+            // A genre of every library together: Asian series have their own list.
+            val shown = if (screen.parentId == null && types == "Series") HftvApp.instance.shelves.withoutAsian(res.Items) else res.Items
+            for (item in shown) {
                 val k = Library.dedupeKey(item)
                 val at = st.index[k]
                 when {
@@ -100,7 +102,10 @@ fun LibraryScreen(screen: Screen.Library) {
         if (st.items.isEmpty()) loadMore()
         entry.ensureFocus(st.items.map { "lib:${it.Id}" } + SORTS.indices.map { "sort:$it" })
         snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { last -> if (last > st.items.size - 30) loadMore() }
+            .collect { last ->
+                // A part can add nothing (all of it left out): then the next is read at once.
+                while (last > st.items.size - 30 && st.fetched < st.total && st.error == null) loadMore()
+            }
     }
 
     TitleGrid(
