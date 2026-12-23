@@ -63,16 +63,25 @@ final class BrowseModel: ObservableObject {
         async let r = try? Emby.shared.resume()
         async let n = try? Emby.shared.nextUp(limit: 20)
         await Versions.shared.sync()
+        // Titles stopped early, which the server forgot: the app kept where.
+        await UserLists.shared.load()
+        let early = ((try? await Emby.shared.resumeByIds(Stops.shared.stopped())) ?? [])
+            .filter { ($0.userData?.playbackPositionTicks ?? 0) == 0 && !$0.played }
         // Progress Emby copied over from the other language copy of a title is not the user's.
         let downloaded = await r
         let following = await n
         guard !Task.isCancelled else { return }
-        if downloaded == nil && following == nil { resumeReady = true; return }
+        if downloaded == nil && following == nil && early.isEmpty { resumeReady = true; return }
         let started = downloaded ?? []
         let next = following ?? []
         var seen = Set<String>()
-        let mine = await Versions.shared.filterMine(Library.dedupe(started + next))
-        resume = mine.filter { seen.insert($0.seriesId ?? $0.id).inserted }
+        let mine = await Versions.shared.filterMine(Library.dedupe(early + started + next))
+        // Latest stopped first; titles the app never saw stopped keep the server's order, after them.
+        let stops = Stops.shared
+        let ordered = mine.enumerated().map { (i: $0.offset, item: $0.element, last: stops.last($0.element)) }
+            .sorted { $0.last != $1.last ? $0.last > $1.last : $0.i < $1.i }
+            .map(\.item)
+        resume = ordered.filter { seen.insert($0.seriesId ?? $0.id).inserted }
         resumeReady = true
     }
 

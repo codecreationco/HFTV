@@ -34,6 +34,7 @@ import com.hftv.tv.data.MediaSource
 import com.hftv.tv.data.TICKS_PER_MS
 import com.hftv.tv.data.episodeLabel
 import com.hftv.tv.data.isTextSubtitle
+import com.hftv.tv.data.positionTicks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -177,6 +178,7 @@ class PlayerController(
                     val endMs = (prev.item.RunTimeTicks ?: 0L) / TICKS_PER_MS
                     val body = body(prev, endMs, paused = false)
                     appScope.launch { emby.report("/Stopped", body) }
+                    appScope.launch { HftvApp.instance.lists.noteStop(prev.item, endMs * TICKS_PER_MS) }
                 }
                 show(next)
                 report("", 0)
@@ -259,6 +261,7 @@ class PlayerController(
     private suspend fun finish(m: Meta, positionMs: Long) {
         emby.report("/Stopped", body(m, positionMs, paused = true))
         if (m.transcoding) emby.stopEncoding(m.playSessionId)
+        appScope.launch { HftvApp.instance.lists.noteStop(m.item, positionMs * TICKS_PER_MS) }
     }
 
     // ---------------------------------------------------------------- speed
@@ -307,11 +310,11 @@ class PlayerController(
             // Playing a title puts it back in "continue watching".
             appScope.launch { HftvApp.instance.lists.undismiss(owner.Id, key) }
             val played = item.UserData?.Played == true && !borrowed
-            val ownTicks = item.UserData?.PlaybackPositionTicks ?: 0L
+            val ownTicks = item.positionTicks
             val resumeTicks = when {
                 borrowed -> 0L
                 ownTicks > 0 -> ownTicks
-                else -> asked.UserData?.PlaybackPositionTicks ?: 0L
+                else -> asked.positionTicks
             }
             val startAt = startTicks ?: if (!played && resumeTicks > 0) resumeTicks else 0L
             openingFrom = startAt
@@ -636,6 +639,7 @@ class PlayerController(
                 emby.report("/Stopped", b)
                 if (m.transcoding) emby.stopEncoding(m.playSessionId)
             }
+            appScope.launch { HftvApp.instance.lists.noteStop(m.item, pos * TICKS_PER_MS) }
         }
         scope.cancel()
         player.release()

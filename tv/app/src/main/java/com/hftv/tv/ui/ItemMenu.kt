@@ -45,7 +45,8 @@ fun BaseItem.isHiddenNow(): Boolean {
 /** Taken off "continue watching" and not played since. */
 fun BaseItem.isDismissedNow(): Boolean {
     val app = HftvApp.instance
-    val last = UserData?.LastPlayedDate?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+    val server = UserData?.LastPlayedDate?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+    val last = maxOf(server, app.lists.lastStop(this))
     return app.lists.isDismissed(app.versions.ownerId(this), app.versions.keyOf(this), last)
 }
 

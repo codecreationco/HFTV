@@ -18,6 +18,8 @@ import kotlinx.serialization.json.contentOrNull
  *  - "waiting": series the user has caught up on, with how far they got, to flag new seasons.
  *  - "hidden": titles kept out of every row and list; only search still finds them.
  *  - "dismissed": titles taken off "continue watching" until the user plays them again.
+ *  - "recent": where and when the user last stopped each title. Emby forgets a stop in the first few
+ *    percent of a title; from 30 seconds in, the app keeps it and puts the title in "continue watching".
  * Also reads the personal data the iPhone and TV share from the same record (taste, marvel, tmdb).
  */
 class Lists(private val emby: EmbyClient) {
@@ -39,6 +41,10 @@ class Lists(private val emby: EmbyClient) {
     @Serializable
     data class Mark(val id: String, val key: String? = null, val at: Long = 0)
 
+    /** Where the user stopped [id] (an episode or a movie), and when; [pos] is 0 when it ran to its end. */
+    @Serializable
+    data class Stop(val id: String, val series: String? = null, val pos: Long = 0, val at: Long = 0)
+
     private val lock = Mutex()
     private var prefs: JsonObject? = null
 
@@ -47,10 +53,12 @@ class Lists(private val emby: EmbyClient) {
     val waiting = mutableStateMapOf<String, Waiting>()
     val hidden = mutableStateMapOf<String, Mark>()
     val dismissed = mutableStateMapOf<String, Mark>()
+    val recent = mutableStateMapOf<String, Stop>()
 
     private val mineSer = ListSerializer(Mine.serializer())
     private val waitSer = ListSerializer(Waiting.serializer())
     private val markSer = ListSerializer(Mark.serializer())
+    private val stopSer = ListSerializer(Stop.serializer())
 
     /** Reads the record once per launch (again when [force]). */
     suspend fun load(force: Boolean = false) = lock.withLock {
@@ -81,6 +89,32 @@ class Lists(private val emby: EmbyClient) {
         dismissed.clear()
         string(custom, "dismissed")?.let { raw -> runCatching { emby.json.decodeFromString(markSer, raw) }.getOrNull() }
             ?.forEach { dismissed[it.id] = it }
+        recent.clear()
+        string(custom, "recent")?.let { raw -> runCatching { emby.json.decodeFromString(stopSer, raw) }.getOrNull() }
+            ?.forEach { recent[it.id] = it }
+    }
+
+    /** Where the user stopped [id] when the server kept nothing: 30 seconds in or more, else 0. */
+    fun ownPosition(id: String): Long = recent[id]?.pos?.takeIf { it >= MIN_STOP } ?: 0L
+
+    /** When the user last stopped this title, or any episode of this series; 0 when the app never saw it. */
+    fun lastStop(i: BaseItem): Long {
+        val series = i.SeriesId ?: i.Id
+        return recent.values.filter { it.id == i.Id || it.series == series }.maxOfOrNull { it.at } ?: 0L
+    }
+
+    /** The titles stopped 30 seconds in or more, newest first. */
+    fun stopped(limit: Int = 20): List<String> =
+        recent.values.filter { it.pos >= MIN_STOP }.sortedByDescending { it.at }.take(limit).map { it.id }
+
+    /** The player stopped [item] at [ticks]. A series keeps only its latest episode. */
+    suspend fun noteStop(item: BaseItem, ticks: Long) {
+        val run = item.RunTimeTicks ?: 0L
+        val pos = if (ticks >= MIN_STOP && (run <= 0 || ticks < run / 10 * 9)) ticks else 0L
+        item.SeriesId?.let { s -> recent.values.filter { it.series == s && it.id != item.Id }.forEach { recent.remove(it.id) } }
+        recent[item.Id] = Stop(item.Id, item.SeriesId, pos, System.currentTimeMillis())
+        recent.values.sortedByDescending { it.at }.drop(100).forEach { recent.remove(it.id) }
+        save()
     }
 
     private fun MutableMap<String, Mark>.find(id: String, key: String?): Mark? =
@@ -145,11 +179,13 @@ class Lists(private val emby: EmbyClient) {
                 list("waiting", waitSer).forEach { waiting.putIfAbsent(it.id, it) }
                 list("hidden", markSer).forEach { hidden.putIfAbsent(it.id, it) }
                 list("dismissed", markSer).forEach { dismissed.putIfAbsent(it.id, it) }
+                list("recent", stopSer).forEach { recent.putIfAbsent(it.id, it) }
             }
             custom["mylist"] = JsonPrimitive(emby.json.encodeToString(mineSer, mine.values.sortedByDescending { it.at }))
             custom["waiting"] = JsonPrimitive(emby.json.encodeToString(waitSer, waiting.values.toList()))
             custom["hidden"] = JsonPrimitive(emby.json.encodeToString(markSer, hidden.values.sortedByDescending { it.at }))
             custom["dismissed"] = JsonPrimitive(emby.json.encodeToString(markSer, dismissed.values.sortedByDescending { it.at }))
+            custom["recent"] = JsonPrimitive(emby.json.encodeToString(stopSer, recent.values.sortedByDescending { it.at }))
             val out = doc.toMutableMap()
             out["Id"] = JsonPrimitive("hftv")
             out["Client"] = JsonPrimitive("hftv")
@@ -181,5 +217,10 @@ class Lists(private val emby: EmbyClient) {
             if (n == 1) "نزلت حلقة جديدة" else "نزلت $n حلقات جديدة"
         }
         return label to first
+    }
+
+    companion object {
+        /** 30 seconds, in Emby's ticks. */
+        const val MIN_STOP = 30L * 10_000_000L
     }
 }

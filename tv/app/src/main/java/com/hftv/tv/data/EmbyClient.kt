@@ -188,6 +188,13 @@ class EmbyClient(private val store: SessionStore) {
     suspend fun shelfByIds(ids: Collection<String>): List<BaseItem> =
         if (ids.isEmpty()) emptyList() else shelfItems(mapOf("Ids" to ids.joinToString(",")))
 
+    /** Titles by id, with what a "continue watching" card needs. */
+    suspend fun resumeByIds(ids: Collection<String>): List<BaseItem> =
+        if (ids.isEmpty()) emptyList()
+        else get<ItemsResult>("/Users/$userId/Items", mapOf(
+            "Ids" to ids.joinToString(","), "ImageTypeLimit" to 1, "Fields" to "$HERO_FIELDS,MediaSources",
+        )).Items
+
     /** Several items in one call, e.g. the series behind a list of episodes. */
     suspend fun itemsByIds(ids: Collection<String>): List<BaseItem> =
         if (ids.isEmpty()) emptyList()

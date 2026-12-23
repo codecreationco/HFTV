@@ -208,12 +208,23 @@ fun HomeScreen(page: Page = Page.Home) {
                     val sync = launch { app.versions.sync() }
                     val resume = async { app.emby.resume() }
                     val next = async { app.emby.nextUp() }
+                    // Titles stopped early, which the server forgot: the app kept where.
+                    val own = async {
+                        app.lists.load()
+                        runCatching { app.emby.resumeByIds(app.lists.stopped()) }.getOrDefault(emptyList())
+                            .filter { (it.UserData?.PlaybackPositionTicks ?: 0L) == 0L && it.UserData?.Played != true }
+                    }
                     launch {
                         val current = resume.await()
                         val following = next.await()
+                        val early = own.await()
                         sync.join()
-                        val combined = app.versions.filterMine(Library.dedupe(current + following))
-                        st.resume = combined.distinctBy { it.SeriesId ?: it.Id }
+                        val combined = app.versions.filterMine(Library.dedupe(early + current + following))
+                        // Latest stopped first; titles the app never saw stopped keep the server's order, after them.
+                        st.resume = combined.withIndex()
+                            .sortedWith(compareByDescending<IndexedValue<BaseItem>> { app.lists.lastStop(it.value) }.thenBy { it.index })
+                            .map { it.value }
+                            .distinctBy { it.SeriesId ?: it.Id }
                         st.nextUp = st.resume.filter { it.Type == "Episode" }
                         st.topReady = true
                     }

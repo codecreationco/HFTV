@@ -112,7 +112,13 @@ data class ChapterInfo(val StartPositionTicks: Long = 0, val Name: String? = nul
 
 const val TICKS_PER_MS = 10_000L
 
-val BaseItem.positionTicks: Long get() = UserData?.PlaybackPositionTicks ?: 0L
+/** Where to resume: the server's position, else where the app saw the user stop (from 30 seconds in). */
+val BaseItem.positionTicks: Long
+    get() {
+        val server = UserData?.PlaybackPositionTicks ?: 0L
+        if (server > 0 || UserData?.Played == true) return server
+        return com.hftv.tv.HftvApp.instance.lists.ownPosition(Id)
+    }
 
 val BaseItem.progress: Float
     get() {

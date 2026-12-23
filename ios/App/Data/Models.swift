@@ -102,7 +102,12 @@ struct BaseItem: Codable, Hashable, Identifiable {
         providerIds?.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 
-    var positionTicks: Int64 { userData?.playbackPositionTicks ?? 0 }
+    /** Where to resume: the server's position, else where the app saw the user stop (from 30 seconds in). */
+    var positionTicks: Int64 {
+        let server = userData?.playbackPositionTicks ?? 0
+        if server > 0 || played { return server }
+        return Stops.shared.position(id)
+    }
     var played: Bool { userData?.played ?? false }
 
     var progress: Double {

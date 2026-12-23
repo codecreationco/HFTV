@@ -488,8 +488,10 @@ final class PlayerModel: NSObject, ObservableObject {
 
     /** Tells the server this stream is over, and stops its conversion. */
     private func stopReporting() async {
-        guard item != nil, source != nil else { return }
+        guard let stopped = item, source != nil else { return }
         let b = body(paused: true)
+        let at = b["PositionTicks"] as? Int64 ?? 0
+        Task { await UserLists.shared.noteStop(stopped, at) }
         let session = playSession
         let converted = method != "DirectPlay"
         await emby.report("/Stopped", b)
@@ -503,6 +505,10 @@ final class PlayerModel: NSObject, ObservableObject {
         let session = playSession
         let converted = method != "DirectPlay"
         let had = item != nil && source != nil
+        if had, let stopped = item {
+            let at = b["PositionTicks"] as? Int64 ?? 0
+            Task { await UserLists.shared.noteStop(stopped, at) }
+        }
         player.replaceCurrentItem(with: nil)
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil

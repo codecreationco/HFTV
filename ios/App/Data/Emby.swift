@@ -148,6 +148,15 @@ final class Emby: @unchecked Sendable {
         return r.items
     }
 
+    /** Titles by id, with what a "continue watching" card needs. */
+    func resumeByIds(_ ids: [String]) async throws -> [BaseItem] {
+        if ids.isEmpty { return [] }
+        let r: ItemsResult = try await get("/Users/\(userId)/Items", [
+            "Ids": ids.joined(separator: ","), "Fields": Emby.heroFields + ",MediaSources", "ImageTypeLimit": 1,
+        ])
+        return r.items
+    }
+
     func nextUp(limit: Int = 30, seriesId: String? = nil) async throws -> [BaseItem] {
         let r: ItemsResult = try await get("/Shows/NextUp", [
             "UserId": userId, "Limit": limit, "SeriesId": seriesId, "Fields": Emby.heroFields + ",MediaSources", "ImageTypeLimit": 1,

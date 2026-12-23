@@ -79,6 +79,48 @@ struct Mark: Codable, Hashable {
     var at: Int64?
 }
 
+/** Where the user stopped a title (an episode or a movie), and when; pos is 0 when it ran to its end. */
+struct Stop: Codable, Hashable {
+    var id: String
+    var series: String?
+    var pos: Int64?
+    var at: Int64?
+}
+
+/**
+ * Where and when the user last stopped each title, readable from any thread. Emby forgets a stop in the
+ * first few percent of a title; from 30 seconds in, the app keeps it and puts the title in "continue watching".
+ */
+final class Stops: @unchecked Sendable {
+    static let shared = Stops()
+    /** 30 seconds, in Emby's ticks. */
+    static let minimum: Int64 = 30 * 10_000_000
+    private let lock = NSLock()
+    private var byId: [String: Stop] = [:]
+
+    func set(_ all: [String: Stop]) { lock.lock(); byId = all; lock.unlock() }
+
+    /** Where the user stopped this title when the server kept nothing: 30 seconds in or more, else 0. */
+    func position(_ id: String) -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let p = byId[id]?.pos ?? 0
+        return p >= Self.minimum ? p : 0
+    }
+
+    /** When the user last stopped this title, or any episode of this series; 0 when the app never saw it. */
+    func last(_ i: BaseItem) -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let series = i.seriesId ?? i.id
+        return byId.values.filter { $0.id == i.id || $0.series == series }.compactMap(\.at).max() ?? 0
+    }
+
+    /** The titles stopped 30 seconds in or more, newest first. */
+    func stopped(limit: Int = 20) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return byId.values.filter { ($0.pos ?? 0) >= Self.minimum }.sorted { ($0.at ?? 0) > ($1.at ?? 0) }.prefix(limit).map(\.id)
+    }
+}
+
 @MainActor
 final class UserLists: ObservableObject {
     static let shared = UserLists()
@@ -89,6 +131,8 @@ final class UserLists: ObservableObject {
     @Published private(set) var hidden: [String: Mark] = [:]
     /** Taken off "continue watching" until played again. Shared with the TV. */
     @Published private(set) var dismissed: [String: Mark] = [:]
+    /** Where and when the user last stopped each title. Shared with the TV. */
+    @Published private(set) var recent: [String: Stop] = [:] { didSet { Stops.shared.set(recent) } }
     @Published private(set) var loaded = false
     private var custom: [String: Any] = [:]
 
@@ -108,6 +152,7 @@ final class UserLists: ObservableObject {
         waiting = Dictionary(decode([Waiting].self, "waiting")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         hidden = Dictionary(decode([Mark].self, "hidden")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         dismissed = Dictionary(decode([Mark].self, "dismissed")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
+        recent = Dictionary(decode([Stop].self, "recent")?.map { ($0.id, $0) } ?? [], uniquingKeysWith: { a, _ in a })
         loaded = true
     }
 
@@ -200,7 +245,8 @@ final class UserLists: ObservableObject {
     func isDismissed(_ i: BaseItem) -> Bool {
         let v = Versions.shared
         guard let m = Self.find(dismissed, v.ownerId(i), v.keyOf(i)) else { return false }
-        return Self.millis(i.userData?.lastPlayedDate) <= (m.at ?? 0)
+        let last = max(Self.millis(i.userData?.lastPlayedDate), Stops.shared.last(i))
+        return last <= (m.at ?? 0)
     }
 
     func dismiss(_ i: BaseItem) async {
@@ -209,6 +255,18 @@ final class UserLists: ObservableObject {
         dismissed[id] = Mark(id: id, key: v.keyOf(i), at: Self.now)
         // Only the newest few hundred matter.
         for m in dismissed.values.sorted(by: { ($0.at ?? 0) > ($1.at ?? 0) }).dropFirst(300) { dismissed[m.id] = nil }
+        await save()
+    }
+
+    /** The player stopped this title at these ticks. A series keeps only its latest episode. */
+    func noteStop(_ item: BaseItem, _ ticks: Int64) async {
+        let run = item.runTimeTicks ?? 0
+        let pos: Int64 = ticks >= Stops.minimum && (run <= 0 || ticks < run / 10 * 9) ? ticks : 0
+        var r = recent
+        if let s = item.seriesId { for (k, v) in r where v.series == s && k != item.id { r[k] = nil } }
+        r[item.id] = Stop(id: item.id, series: item.seriesId, pos: pos, at: Self.now)
+        for m in r.values.sorted(by: { ($0.at ?? 0) > ($1.at ?? 0) }).dropFirst(100) { r[m.id] = nil }
+        recent = r
         await save()
     }
 
@@ -228,6 +286,7 @@ final class UserLists: ObservableObject {
             for x in decode([Waiting].self, "waiting") ?? [] where waiting[x.id] == nil { waiting[x.id] = x }
             for x in decode([Mark].self, "hidden") ?? [] where hidden[x.id] == nil { hidden[x.id] = x }
             for x in decode([Mark].self, "dismissed") ?? [] where dismissed[x.id] == nil { dismissed[x.id] = x }
+            for x in decode([Stop].self, "recent") ?? [] where recent[x.id] == nil { recent[x.id] = x }
             loaded = true
         }
         let enc = JSONEncoder()
@@ -235,6 +294,7 @@ final class UserLists: ObservableObject {
         if let d = try? enc.encode(Array(waiting.values)) { c["waiting"] = String(decoding: d, as: UTF8.self) }
         if let d = try? enc.encode(hidden.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["hidden"] = String(decoding: d, as: UTF8.self) }
         if let d = try? enc.encode(dismissed.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["dismissed"] = String(decoding: d, as: UTF8.self) }
+        if let d = try? enc.encode(recent.values.sorted { ($0.at ?? 0) > ($1.at ?? 0) }) { c["recent"] = String(decoding: d, as: UTF8.self) }
         doc["Id"] = "hftv"
         doc["Client"] = "hftv"
         doc["CustomPrefs"] = c
