@@ -15,6 +15,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import com.hftv.tv.data.ticksClock
+import com.hftv.tv.data.Library
+import com.hftv.tv.data.BaseItem
+import com.hftv.tv.HftvApp
+import coil3.compose.AsyncImage
+import androidx.tv.material3.Text
+import androidx.tv.material3.LocalTextStyle
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.layout.BoxWithConstraints
 
 val Signal = Color(0xFF59A9FF)
 val Navy = Color(0xFF1B3351)
@@ -94,22 +111,70 @@ fun EpisodeSkeleton() {
 }
 
 @Composable
-fun PlaybackSkeleton(initial: Boolean) {
-    val pulse = rememberPulse()
-    Box(Modifier.fillMaxSize().then(if (initial) Modifier.background(NightFade) else Modifier)) {
-        if (initial) {
-            Column(Modifier.padding(ScreenPadH, ScreenPadV), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                BoneBlock(Modifier.size(210.dp, 18.dp), pulse, BoneLine)
-                BoneBlock(Modifier.size(126.dp, 10.dp), pulse)
-            }
-            Wordmark(118.dp, Modifier.align(Alignment.Center))
-            Column(Modifier.align(Alignment.BottomCenter).padding(ScreenPadH, ScreenPadV),
-                verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                BoneBlock(Modifier.fillMaxWidth().height(4.dp), pulse, BoneLine)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    repeat(5) { BoneBlock(Modifier.size(110.dp, 29.dp), pulse) }
+fun PlaybackSkeleton(initial: Boolean, item: BaseItem? = null, from: Long? = null) {
+    if (initial) LoadingCover(item, from)
+    else BoxWithConstraints(Modifier.fillMaxSize()) { LoadingBar(Modifier.align(Alignment.Center).width(88.dp)) }
+}
+
+/**
+ * Until the first picture of the video: the title's own picture (the episode's, for an episode) with its
+ * name and where it starts. The picture moves in once, slowly, and stays; the line below keeps moving.
+ */
+@Composable
+private fun LoadingCover(item: BaseItem?, from: Long?) {
+    val episodeStill = item?.takeIf { it.Type == "Episode" }?.ImageTags?.get("Primary")?.let {
+        HftvApp.instance.emby.imageUrl(item.Id, "Primary", it, maxWidth = 1280)
+    }
+    val url = episodeStill ?: item?.let { Library.backdropUrl(it) }
+    val shown = remember { Animatable(0f) }
+    val zoom = remember { Animatable(1f) }
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(loaded) {
+        if (!loaded) return@LaunchedEffect
+        launch { shown.animateTo(1f, tween(600)) }
+        zoom.animateTo(1.1f, tween(20_000, easing = LinearOutSlowInEasing))
+    }
+    Box(Modifier.fillMaxSize().background(Base)) {
+        if (url != null) AsyncImage(
+            url, null, contentScale = ContentScale.Crop, onSuccess = { loaded = true },
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shown.value; scaleX = zoom.value; scaleY = zoom.value },
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Color.Black.copy(alpha = 0.3f))
+            drawRect(Brush.horizontalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.7f)))
+            drawRect(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f)))
+        }
+        Wordmark(58.dp, Modifier.padding(start = ScreenPadH, top = 24.dp).graphicsLayer { alpha = 0.85f })
+        Column(Modifier.align(Alignment.BottomStart).padding(start = ScreenPadH, bottom = 44.dp).width(440.dp)) {
+            if (item != null) {
+                TitleArt(item, Modifier.size(280.dp, 74.dp))
+                Spacer(Modifier.height(12.dp))
+                if (item.Type == "Episode") {
+                    Text("الموسم ${item.ParentIndexNumber ?: 1} · الحلقة ${item.IndexNumber ?: "—"}", fontSize = 12.sp, color = Soft)
+                    Text(item.Name, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                    Spacer(Modifier.height(4.dp))
                 }
             }
-        } else BoneBlock(Modifier.align(Alignment.Center).size(88.dp, 4.dp), pulse, Signal)
+            Text(when { from == null -> " "; from > 0 -> "تكمل من ${ticksClock(from)}"; else -> "من البداية" }, fontSize = 12.sp, color = Faint)
+            Spacer(Modifier.height(14.dp))
+            LoadingBar(Modifier.width(240.dp))
+        }
+    }
+}
+
+/** A short piece of light running along a line, again and again, one way: still loading. */
+@Composable
+private fun LoadingBar(modifier: Modifier) {
+    val run = rememberInfiniteTransition(label = "loading").animateFloat(
+        -0.35f, 1f, infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing)), label = "run",
+    )
+    Canvas(modifier.height(3.dp)) {
+        val r = CornerRadius(size.height / 2)
+        drawRoundRect(Color.White.copy(alpha = 0.18f), cornerRadius = r)
+        val piece = size.width * 0.35f
+        // The page is right to left: the light runs the same way the text reads.
+        val start = size.width - (run.value * size.width + piece)
+        clipRect { drawRoundRect(Signal, Offset(start, 0f), Size(piece, size.height), r) }
     }
 }

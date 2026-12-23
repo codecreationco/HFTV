@@ -446,7 +446,7 @@ fun PlayerScreen(itemId: String, startTicks: Long?) {
         )
         if (ctrl.error == null && layer == Layer.None &&
             (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE || (!rendered && playbackState == Player.STATE_READY && !playing))) {
-            PlaybackSkeleton(initial = !rendered)
+            PlaybackSkeleton(initial = !rendered, ctrl.opening, ctrl.openingFrom)
         }
 
         val full = layer != Layer.None

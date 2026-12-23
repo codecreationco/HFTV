@@ -111,6 +111,12 @@ class PlayerController(
     var item by mutableStateOf<BaseItem?>(null)
         private set
 
+    /** What was asked for, and from where, for the loading screen: known well before the video is. */
+    var opening by mutableStateOf<BaseItem?>(null)
+        private set
+    var openingFrom by mutableStateOf<Long?>(null)
+        private set
+
     /** Intro to skip, in ms, when Emby found one or the file names a chapter "Intro". */
     var intro by mutableStateOf<LongRange?>(null)
         private set
@@ -283,6 +289,7 @@ class PlayerController(
     suspend fun start(itemId: String, startTicks: Long?) {
         try {
             val asked = emby.item(itemId)
+            opening = asked
             val owner = if (asked.Type == "Episode" && asked.SeriesId != null) emby.item(asked.SeriesId) else asked
             val key = Library.providerKey(owner)
             val c = findCopies(owner, key)
@@ -307,6 +314,7 @@ class PlayerController(
                 else -> asked.UserData?.PlaybackPositionTicks ?: 0L
             }
             val startAt = startTicks ?: if (!played && resumeTicks > 0) resumeTicks else 0L
+            openingFrom = startAt
             reducedKey = "reduced:" + (key ?: owner.Id)
             val saved = prefs.getInt(reducedKey, -1)
             reduced = ReducedLevels.firstOrNull { it.height == saved }
