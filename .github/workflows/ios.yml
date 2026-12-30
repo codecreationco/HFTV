@@ -15,7 +15,8 @@ defaults:
 
 jobs:
   build:
-    runs-on: macos-15
+    # The arm64 machines were full for days; the Intel ones have a queue of their own.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
